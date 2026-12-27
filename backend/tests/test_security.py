@@ -106,3 +106,24 @@ def test_a_flood_of_chat_messages_is_slowed_down(person, monkeypatch):
         db.execute(update(AuthToken).where(AuthToken.kind == "agent").values(created_at=utcnow() - timedelta(minutes=6)))
         db.commit()
     assert who.http.post("/api/chat", json=body).status_code == 200
+
+
+def test_the_session_route_answers_visitors_without_an_error(member, base_url):
+    def seen(cookie):
+        response = httpx2.get(f"{base_url}/api/session", headers={"Cookie": f"twiggy_session={cookie}"})
+        assert response.status_code == 200
+        return response.json()["user"]
+
+    assert httpx2.get(f"{base_url}/api/session").json() == {"user": None}
+    cookie, assistant = member.cookies["twiggy_session"], member.post("/api/me/tokens", json={}).json()["token"]
+    assert seen(cookie) == member.get("/api/me").json()
+    assert seen(assistant) is None and seen("made-up") is None
+    member.post("/api/auth/logout")
+    assert seen(cookie) is None
+    member.post("/api/auth/login", json={k: member.account[k] for k in ("email", "password")})
+    cookie = member.cookies["twiggy_session"]
+    assert seen(cookie)
+    with SessionLocal() as db:
+        db.execute(update(AuthToken).where(AuthToken.kind == "session").values(expires_at=utcnow()))
+        db.commit()
+    assert seen(cookie) is None

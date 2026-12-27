@@ -51,6 +51,10 @@ class UserOut(BaseModel):
     budget: int
 
 
+class SessionOut(BaseModel):
+    user: UserOut | None
+
+
 class Signup(BaseModel):
     email: Email
     password: str = Field(min_length=8, max_length=128)
@@ -160,6 +164,15 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
         db.commit()
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
+
+
+@router.get("/session", response_model=SessionOut)
+def session(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Who this browser is signed in as. A visitor gets 200 too, so opening the page is not an error."""
+    raw = request.cookies.get(SESSION_COOKIE)
+    row = find_token(db, raw) if raw else None
+    response.headers["Cache-Control"] = "no-store"
+    return {"user": db.get(User, row.user_id) if row and row.kind == "session" else None}
 
 
 @router.get("/me", response_model=UserOut)
