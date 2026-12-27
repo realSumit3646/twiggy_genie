@@ -259,6 +259,18 @@ def test_review_order_needs_no_model(genie):
     assert "empty" in text(chat("checkout", says("Your cart is empty.")))
 
 
+def test_agreeing_to_a_suggestion_does_not_bring_back_the_old_cart(genie):
+    chat = genie()
+    other = next(d["id"] for d in DISHES if d["name"].startswith("Medu Vada") and d["restaurant_id"] == "R001")
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    chat("something less spicy", says("Would you like the Medu Vada instead?"))
+    events = chat(
+        "haan, order kar do", calls("update_cart_item", dish_id=SAFE, quantity=0),
+        calls("add_to_cart", dish_id=other), calls("preview_order"), says("Medu Vada. Reply haan."),
+    )
+    assert [i["dish_id"] for i in of(events, "preview")[0]["preview"]["items"]] == [other] and chat.orders() == []
+
+
 def test_a_waiting_preview_is_still_there_after_a_reload(genie):
     chat = genie()
     assert chat.waiting() is None

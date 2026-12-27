@@ -456,10 +456,12 @@ class Turn:
             Client(streamable_http_client("http://localhost/mcp", http_client=http)) as mcp,
         ):
             self.mcp = mcp
-            pending = self.state["pending"]
-            if pending and intent.is_affirmative(self.message):
+            pending, agrees = self.state["pending"], intent.is_affirmative(self.message)
+            # "Yes, order it" after "want the salad instead?" is about the salad, not about the cart as it is.
+            to_checkout = intent.wants_preview(self.message) and not (agrees and self.state["asked"])
+            if pending and agrees:
                 await self._place(pending)
-            elif not (intent.wants_preview(self.message) and await self._show_preview()):
+            elif not (to_checkout and await self._show_preview()):
                 before = list(self.history)
                 try:
                     await self._converse()
