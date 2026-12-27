@@ -537,8 +537,9 @@ class Turn:
             # A limit the user never stated would block good orders, so the model cannot invent one. It may only pass on
             # an amount from this message, for wordings that intent.py does not know.
             passed_on = args.pop("max_total", None)
-            if not limits["max_total"] and passed_on in intent.rupee_numbers(self.message) - {0}:
-                limits["max_total"] = int(passed_on)
+            if not limits["max_total"] and isinstance(passed_on, int | float) and passed_on > 0:
+                if int(passed_on) in intent.rupee_numbers(self.message):
+                    limits["max_total"] = int(passed_on)
             if limits["max_total"]:
                 args["max_total"] = limits["max_total"]
         if name == "add_to_cart" and limits["diet"] and self.profile["diet"] not in ("jain", limits["diet"]):
@@ -605,6 +606,14 @@ class Turn:
         passed += [f"₹{high:,}"] if total > high else []
         return (" aur " if hinglish else " and ").join(passed)
 
+    def _will_ask_twice(self) -> str:
+        """Goes with a preview that needs two yeses, so that the second question is no surprise."""
+        if not (above := self._above(self.preview["total"])):
+            return ""
+        if self.state["hinglish"]:
+            return f" Yeh {above} se zyada hai, isliye order karne se pehle ek baar aur confirm karna hoga."
+        return f" It is above {above}, so I will ask you once more before ordering."
+
     # Placing an order: no model involved.
     async def _place(self, pending: dict) -> None:
         hinglish = self.state["hinglish"]
@@ -639,7 +648,7 @@ class Turn:
             self.say(
                 "That preview was no longer valid, so nothing was ordered. "
                 + (
-                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.'
+                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.{self._will_ask_twice()}'
                     if fresh.ok
                     else fresh.text
                 )
@@ -770,15 +779,8 @@ class Turn:
             extra = 'Order karne ke liye "haan" boliye.' if hinglish else 'Reply "yes" to place this order.'
         elif not self.reply.strip():
             extra = "Sorry, I lost my way there. What would you like to eat?"
-        if self.previewed and (above := self._above(self.preview["total"])):
-            # The user should know before the first yes that it will not be the last one.
-            if not _SAYS_IT_WILL_ASK_AGAIN.search(self.reply):
-                extra += (
-                    f" Yeh {above} se zyada hai, isliye main ek baar aur confirm karne ko kahunga."
-                    if self.state["hinglish"]
-                    else f" It is above {above}, so I will ask you once more before ordering."
-                )
-                extra = extra.strip()
+        if self.previewed and not _SAYS_IT_WILL_ASK_AGAIN.search(self.reply):
+            extra = (extra + self._will_ask_twice()).strip()
         claimed = re.search(r"\border (?:has been |is |was |is now )?(?:placed|confirmed)\b", self.reply, re.IGNORECASE)
         if claimed and not self.order_seen:
             extra = "To be clear, nothing has been ordered yet. " + extra

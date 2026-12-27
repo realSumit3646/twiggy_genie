@@ -204,7 +204,8 @@ _LIMIT_PATTERNS = [
         r"(?:under|below|within|less than|not more than|no more than|upto|up to|at most|max(?:imum)?(?: of)?|"
         r"budget(?: is| of| to|:)?|limit(?: is| of| to|:)?|cheaper than|"
         r"(?:only|just) have|have (?:only|just)|"
-        r"n[o'’]?t (?:to )?(?:exceed|cross|go (?:over|above|beyond)|spend (?:more than|over|above)|be (?:over|above)))\s*"
+        r"n[o'’]?t (?:to )?(?:exceed|cross|go (?:over|above|beyond)|spend (?:more than|over|above)|be (?:over|above))"
+        r")\s*"
         + _AMOUNT + _NOT_TIME,
         re.IGNORECASE,
     ),
@@ -238,7 +239,8 @@ _PEOPLE = re.compile(
 )
 _LIFT = re.compile(
     r"(?:no (?:price |budget |spending )?limit|(?:price|budget|cost|limit) (?:does ?n[o']?t matter|is not an issue|"
-    r"no issue|is no issue)|ignore (?:the |my )?(?:₹?\d+ )?(?:budget|limit|price)|(?:over|above) (?:the |my )?(?:budget|limit) is "
+    r"no issue|is no issue)|ignore (?:the |my )?(?:₹?\d+ )?(?:budget|limit|price)|"
+    r"(?:over|above) (?:the |my )?(?:budget|limit) is "
     r"(?:ok|okay|fine)|ok(?:ay)? to go (?:over|above)|remove (?:the |my )?(?:budget|limit)|(?:koi|kuch) limit nahi|"
     r"paise ki (?:koi )?tension nahi)",
     re.IGNORECASE,

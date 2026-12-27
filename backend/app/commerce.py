@@ -36,23 +36,7 @@ class CommerceError(Exception):
         self.code, self.message, self.status, self.details = code, message, status, details
 
 
-# --------------------------------------------------------------------------- results that know the user's budget
-
-
-class DishOut(s.DishOut):
-    over_budget: bool = Field(description="True when one portion costs more than the user's budget per order")
-
-
-class RestaurantMatch(s.RestaurantMatch):
-    dishes: list[DishOut] = Field(description="Best matching dishes that are safe for this user")
-
-
-class SearchOut(s.SearchOut):
-    restaurants: list[RestaurantMatch]
-
-
-class MenuOut(s.MenuOut):
-    dishes: list[DishOut]
+# --------------------------------------------------------------------------- the user's budget
 
 
 class PreviewOut(s.PreviewOut):
@@ -60,7 +44,7 @@ class PreviewOut(s.PreviewOut):
         description="True above the user's budget or above Rs 2,000: the user must agree twice")
 
 
-def _budget_notes(user: User, dishes: list[DishOut]) -> list[str]:
+def _budget_notes(user: User, dishes: list[s.DishOut]) -> list[str]:
     over = sum(d.over_budget for d in dishes)
     if not over:
         return []
@@ -94,14 +78,14 @@ def _restaurant_fields(user: User, r: Restaurant) -> dict:
     )
 
 
-def _dish_out(user: User, r: Restaurant, d: Dish, rules: Rules) -> DishOut:
+def _dish_out(user: User, r: Restaurant, d: Dish, rules: Rules) -> s.DishOut:
     trip = _distance(user, r)
     reasons = [reason for _, reason in violations(d, rules)]
     if not r.is_open:
         reasons.append("restaurant is closed")
     if trip is None:
         reasons.append(f"restaurant is in {r.city}, you are in {user.city}")
-    return DishOut(
+    return s.DishOut(
         id=d.id, name=d.name, veg_type=d.veg_type, jain_friendly=d.jain_friendly, spice_level=d.spice_level,
         allergens=d.allergens, price=d.price, prep_minutes=d.prep_minutes, rating=d.rating,
         eta_minutes=d.prep_minutes + trip[1] if trip else None,
@@ -298,7 +282,7 @@ def search(
     min_rating: float | None = None, min_spice: int | None = None, max_spice: int | None = None,
     max_eta_minutes: int | None = None, veg_only: bool = False, exclude_allergens: list[str] | None = None,
     include_closed: bool = False, sort_by: str = "relevance", limit: int = 6,
-) -> SearchOut:
+) -> s.SearchOut:
     asked = _read_query(query)
     diet = "veg" if veg_only and asked.diet != "jain" else asked.diet
     rules = rules_for(user, [*(exclude_allergens or []), *asked.avoid], diet)
@@ -392,25 +376,25 @@ def search(
     }.get(sort_by, lambda c: (use_budget and c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
     safe.sort(key=order)
 
-    grouped: dict[str, RestaurantMatch] = {}
+    grouped: dict[str, s.RestaurantMatch] = {}
     for c in safe:
         match = grouped.get(c.restaurant.id)
         if match is None:
             if len(grouped) >= max(1, min(limit, 20)):
                 continue
-            match = grouped[c.restaurant.id] = RestaurantMatch(
+            match = grouped[c.restaurant.id] = s.RestaurantMatch(
                 **_restaurant_fields(user, c.restaurant), dishes=[]
             )
         if len(match.dishes) < DISHES_PER_RESTAURANT:
             match.dishes.append(_dish_out(user, c.restaurant, c.dish, rules))
     notes += _budget_notes(user, [d for match in grouped.values() for d in match.dishes])
-    return SearchOut(
+    return s.SearchOut(
         city=user.city, total_matches=total, exact_match=exact, hidden_unsafe=hidden,
         restaurants=list(grouped.values()), notes=notes,
     )
 
 
-def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = False) -> MenuOut:
+def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = False) -> s.MenuOut:
     key = restaurant_id.strip()
     by_name = select(Restaurant).where(func.lower(Restaurant.name) == key.lower())
     r = db.get(Restaurant, key.upper()) or db.scalar(by_name)
@@ -428,7 +412,7 @@ def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = Fal
     if only_orderable:
         out = [d for d in out if d.orderable]
     notes += _budget_notes(user, out)
-    return MenuOut(restaurant=s.RestaurantOut(**_restaurant_fields(user, r)), dishes=out, notes=notes)
+    return s.MenuOut(restaurant=s.RestaurantOut(**_restaurant_fields(user, r)), dishes=out, notes=notes)
 
 
 # --------------------------------------------------------------------------- cart
@@ -600,8 +584,8 @@ def _checked_cart(db: Session, user: User, extra_allergens: list[str] | None = N
     if strays := [i for i in cart.items if i.dish.restaurant_id != cart.restaurant_id]:
         names = ", ".join(f"{i.dish.name} ({i.dish_id})" for i in strays)
         raise CommerceError(
-            "DIFFERENT_RESTAURANT", f"One order comes from one restaurant, and {names} is not from {r.name}. Set it to 0 "
-            "with update_cart_item, then preview again.")
+            "DIFFERENT_RESTAURANT", f"One order comes from one restaurant, and {names} is not from {r.name}. Set it to "
+            "0 with update_cart_item, then preview again.")
     rules = rules_for(user, extra_allergens)
     for item in cart.items:
         _check_orderable(user, r, item.dish, rules)
@@ -773,7 +757,8 @@ def _order(db: Session, user: User, order_id: str | None) -> Order:
     # Without an id, "my order" is the newest one still on its way, not one that was just cancelled.
     still_going = timedelta(seconds=get_settings().delivered_after)
     active = and_(Order.cancelled_at.is_(None), Order.placed_at > utcnow() - still_going)
-    order = db.scalar(stmt.order_by(case((active, 0), else_=1), Order.placed_at.desc()).limit(1).execution_options(populate_existing=True))
+    newest = stmt.order_by(case((active, 0), else_=1), Order.placed_at.desc()).limit(1)
+    order = db.scalar(newest.execution_options(populate_existing=True))
     if order is None:
         raise CommerceError(
             "NOT_FOUND", f"You have no order {order_id}." if order_id else "You have no orders yet.", 404)

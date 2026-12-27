@@ -53,6 +53,7 @@ def genie(person, monkeypatch):
             return events
 
         chat.orders = lambda: who.http.get("/api/orders").json()["orders"]
+        chat.change_profile = lambda **new: who.http.patch("/api/me", json=new).raise_for_status()
         chat.waiting = lambda: who.http.get("/api/chat/latest").json()["waiting"]
         return chat
 
@@ -342,6 +343,15 @@ def test_above_the_budget_needs_two_yeses_and_says_so_first(genie, message, firs
     asked = chat("yes")
     assert second in of(asked, "second_confirmation")[0]["message"] and chat.orders() == []
     assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+
+
+def test_a_fresh_preview_also_says_it_will_ask_again(genie):
+    chat = genie(budget=300)
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    chat.change_profile(address="Somewhere else 5")
+    events = chat("yes")
+    assert of(events, "preview") and "no longer valid" in text(events) and "ask you once more" in text(events)
+    assert of(chat("yes"), "second_confirmation") and chat.orders() == []
 
 
 def test_one_yes_is_enough_within_the_budget(genie):

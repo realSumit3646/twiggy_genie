@@ -21,6 +21,7 @@ class DishOut(BaseModel):
     eta_minutes: int | None = Field(description="Prep plus travel time to the user, null if undeliverable")
     orderable: bool = Field(description="False if it breaks the user's diet or allergies, or cannot be delivered")
     blocked_reasons: list[str] = Field(default_factory=list)
+    over_budget: bool = Field(default=False, description="One portion costs more than the user's budget per order")
 
 
 class RestaurantOut(BaseModel):

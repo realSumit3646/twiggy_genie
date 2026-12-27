@@ -321,6 +321,10 @@ def test_search_and_menu_mark_dishes_above_the_budget(person):
     menu = me.ok("get_menu", restaurant_id="R001")
     assert all(d["over_budget"] == (d["price"] > 200) for d in menu["dishes"])
     assert any("budget of ₹200" in note for note in menu["notes"])
+    # The web app gets the same marks over REST.
+    assert me.http.get("/api/restaurants/R001/menu").json()["dishes"] == menu["dishes"]
+    web = me.http.get("/api/restaurants", params={"query": "dosa"}).json()["restaurants"]
+    assert web and all(d["over_budget"] for r in web for d in r["dishes"])
 
 
 def test_search_puts_dishes_within_the_budget_first(person):
@@ -383,7 +387,8 @@ def test_parallel_switches_never_mix_two_restaurants(person):
     with ThreadPoolExecutor(12) as pool:
         codes = list(pool.map(lambda add: me.http.post("/api/cart/items", json=add).status_code, adds))
     cart = me.ok("view_cart")
-    assert codes == [200] * 16 and {DISHES[i["dish_id"]]["restaurant_id"] for i in cart["items"]} == {cart["restaurant_id"]}
+    assert codes == [200] * 16
+    assert {DISHES[i["dish_id"]]["restaurant_id"] for i in cart["items"]} == {cart["restaurant_id"]}
 
 
 def test_a_cart_with_two_restaurants_is_never_ordered(person):
