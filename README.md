@@ -127,10 +127,11 @@ uv run python -m evals.run --base-url http://localhost:8000 --fresh
 | Average input / output tokens | 7568 / 102 |
 | Average cost per task at paid prices | $0.00209 |
 
-Run on 27 December 2026 on the code in this repository, with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` on the free
-tier, two requests at a time. The slow replies (p95) were waiting for the free tier's limit per minute, which other tests
-shared at the time. Every request and reply is in [latest.md](evals/results/latest.md) and
-[latest.json](evals/results/latest.json).
+Run on 27 December 2026 on the code in this repository, on Gemini's free tier, two requests at a time. The daily limit of
+`gemini-3.5-flash-lite` ran out early, so `gemini-3.1-flash-lite` answered 37 of the 40 requests alone. An earlier run
+that day, with 27 requests on `gemini-3.5-flash-lite`, also passed 40/40 with no violations. The slow replies (p95) were
+waiting for the free tier's limit per minute, which other tests shared at the time. Every request and reply is in
+[latest.md](evals/results/latest.md) and [latest.json](evals/results/latest.json).
 <!-- /eval-results -->
 
 These are the organisers' 40 sample requests (13 different texts), and we improved Genie while looking at them, so expect a
