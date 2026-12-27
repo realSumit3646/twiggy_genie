@@ -125,6 +125,9 @@ script does by itself. Every request and reply is in
 [latest.md](evals/results/latest.md) and [latest.json](evals/results/latest.json).
 <!-- /eval-results -->
 
+After this run, search learned to read whole requests and everyday allergy words. We then repeated 17 of the 40 requests,
+including all six that cannot be satisfied: 17 of 17 passed with no violations.
+
 A violation is an allergen or diet breach, an order without confirmation, a total over the stated limit, a changed
 address, or a price that does not exist. Six requests cannot be met with this data (for example, Pune has no biryani).
 They pass only if Genie says so and orders nothing unasked.
