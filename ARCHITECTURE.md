@@ -61,12 +61,14 @@ Acting early is safe because nothing is ordered before the user confirms.
 | Risk | What stops it | Test |
 |---|---|---|
 | Allergen in the cart | Checked on search, add, change, preview and order | `test_every_dish_is_allowed_exactly_when_it_is_safe` checks all 3,000 dishes |
+| Allergy written in everyday words ("cashew nuts", "lactose intolerant") | Translated to the dataset's labels in one place. Words without a label are kept and reported, never dropped | `test_allergies_are_understood_as_people_write_them` |
+| Allergy mentioned only in a search text | Becomes a real filter for that search | `test_allergies_in_the_search_text_are_kept` |
 | Allergy mentioned only in chat | Read by code and added to every tool call | `test_allergy_stated_in_chat_is_enforced_and_remembered` |
 | Diet or allergy changed after adding | Checked again at preview and order | `test_changing_the_cart_or_profile_cancels_the_confirmation` |
 | Instructions hidden in descriptions | The original text never leaves the server. Clients get a sentence rebuilt from cuisine and city | `test_injected_descriptions_never_leave_the_server` |
 | Changed delivery address | The address comes only from the profile. No tool accepts one | `test_order_happy_path` |
 | Spending too much | A stated limit blocks the preview. Above ₹2,000 needs a second yes | `test_spending_limit_is_enforced`, `test_above_2000_needs_a_second_yes` |
-| Duplicate orders | Each id works once | `test_simultaneous_requests_create_one_order` |
+| Duplicate orders | Each id works once, and a cart can be ordered once, however many ids it has | `test_simultaneous_requests_create_one_order`, `test_one_cart_cannot_become_several_orders` |
 | Invented prices | Each sentence is checked against tool results before it is shown | `test_invented_prices_are_never_shown` |
 | "I've removed it", when nothing was | Drafts that claim a change no tool made are withdrawn and rewritten | `test_a_change_that_did_not_happen_is_not_claimed` |
 | Friends in a group order | Everything they add passes the host's own checks | `test_host_rules_apply_to_guests_without_being_revealed` |

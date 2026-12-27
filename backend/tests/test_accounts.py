@@ -71,6 +71,16 @@ def test_eval_token_contract(web):
     assert web.post("/api/eval/token", json={"diet": "veg", "city": "Paris"}).status_code == 422
 
 
+@pytest.mark.parametrize("extra", [
+    {"allergens": "peanut"}, {"allergies": ["peanut"]}, {"allergens": ["peanut allergy"]},
+    {"profile": {"diet": "veg", "allergens": ["peanut"], "city": "Delhi"}},
+])
+def test_an_allergy_is_never_dropped_because_of_how_it_was_sent(web, extra):
+    token = web.post("/api/eval/token", json={"diet": "veg", "city": "Delhi", "budget": 500} | extra).json()["token"]
+    me = web.get("/api/me", headers={"Authorization": f"Bearer {token}"}).json()
+    assert (me["diet"], me["allergens"], me["city"]) == ("veg", ["peanut"], "Delhi")
+
+
 def test_pages_need_a_login(web):
     for path in ("/api/cart", "/api/orders", "/api/restaurants", "/api/me/tokens"):
         assert web.get(path).status_code == 401

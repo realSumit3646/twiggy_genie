@@ -20,35 +20,35 @@ _DIET_ALIASES = {
     "egg": "eggetarian",
 }
 
-# The labels used in the dataset.
+# The labels used in the dataset, and the everyday words that mean them.
 ALLERGENS = ("dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut")
-_ALLERGEN_ALIASES: dict[str, tuple[str, ...]] = {
-    "milk": ("dairy",),
-    "lactose": ("dairy",),
-    "cheese": ("dairy",),
-    "paneer": ("dairy",),
-    "curd": ("dairy",),
-    "butter": ("dairy",),
-    "ghee": ("dairy",),
-    "wheat": ("gluten",),
-    "maida": ("gluten",),
-    "groundnut": ("peanut",),
-    "moongfali": ("peanut",),
-    "nut": ("peanut", "tree_nut"),
-    "treenut": ("tree_nut",),
-    "cashew": ("tree_nut",),
-    "almond": ("tree_nut",),
-    "walnut": ("tree_nut",),
-    "pistachio": ("tree_nut",),
-    "soya": ("soy",),
-    "soybean": ("soy",),
-    "prawn": ("shellfish",),
-    "shrimp": ("shellfish",),
-    "crab": ("shellfish",),
-    "lobster": ("shellfish",),
-    "crustacean": ("shellfish",),
-    "seafood": ("shellfish", "fish"),
+_NUTS = "almond badam brazil cashew kaju walnut akhrot pistachio pista hazelnut pecan macadamia pine".split()
+_WORDS_FOR = {
+    ("dairy",): "dairy, diary, milk, lactose, cheese, paneer, curd, dahi, yogurt, yoghurt, butter, ghee, cream, malai, "
+                "khoya, mawa, whey, casein, buttermilk, lassi",
+    ("egg",): "egg, eggless, anda, mayonnaise, mayo",
+    ("gluten",): "gluten, wheat, maida, atta, suji, sooji, rava, semolina, barley, rye, bread, celiac, coeliac",
+    ("peanut",): "peanut, pea nut, groundnut, ground nut, moongfali, mungfali, moongphali, mungphali, peanut butter",
+    ("shellfish",): "shellfish, shell fish, prawn, shrimp, crab, lobster, crustacean, crayfish, oyster, mussel, clam, "
+                    "squid, scallop, mollusc, mollusk, jhinga",
+    ("soy",): "soy, soya, soybean, soy bean, soyabean, soya bean, tofu, edamame, soy milk, soya milk",
+    ("tree_nut",): "tree nut, treenut, dry fruit, almond milk, " + ", ".join(
+        [n for n in _NUTS if n not in ("brazil", "pine")] + [f"{n} nut" for n in _NUTS]),
+    ("peanut", "tree_nut"): "nut",
+    ("peanut", "soy"): "legume",
+    ("shellfish", "fish"): "seafood, sea food",
 }
+_ALLERGEN_ALIASES = {word: labels for labels, words in _WORDS_FOR.items() for word in words.split(", ")}
+_KNOWN = re.compile(rf"\b({'|'.join(sorted(_ALLERGEN_ALIASES, key=len, reverse=True))})(?:e?s)?\b")
+# Allergens the dataset has no label for. Named here so that "fish sauce" is kept as "fish".
+UNLABELLED = ("fish", "sesame", "mustard", "coconut", "mushroom", "onion", "garlic")
+_UNLABELLED = re.compile(rf"\b({'|'.join(UNLABELLED)})(?:e?s)?\b")
+_JOINED = re.compile(r"[,;/&+().]|\band\b|\bor\b|\baur\b")
+_AROUND = set(
+    "a all allergen allergic allergies allergy am an any based contains containing food foods free have i intolerance "
+    "intolerant is item items kind kinds my na nil no non none not nothing null of other product products sensitive "
+    "sensitivity severe severely the to type types".split()
+)
 
 
 def normalize_diet(value: str) -> str:
@@ -60,21 +60,23 @@ def normalize_diet(value: str) -> str:
 
 
 def normalize_allergens(values: Iterable[str]) -> list[str]:
-    """Map everyday words to the dataset's labels. Words with no label are kept, never dropped."""
+    """Map everyday words to the dataset's labels: "cashew nuts" and "lactose intolerant" as well as "tree_nut".
+
+    Words with no label, such as fish, are kept, never dropped.
+    """
     out: set[str] = set()
     for value in values:
-        key = re.sub(r"[\s-]+", "_", value.strip().lower())
-        if not key:
-            continue
-        for candidate in (key, key[:-1] if key.endswith("s") else key, key[:-2] if key.endswith("es") else key):
-            if candidate in ALLERGENS:
-                out.add(candidate)
-                break
-            if candidate in _ALLERGEN_ALIASES:
-                out.update(_ALLERGEN_ALIASES[candidate])
-                break
-        else:
-            out.add(key[:-1] if key.endswith("s") and not key.endswith("ss") else key)
+        for part in _JOINED.split(re.sub(r"[\s_-]+", " ", value.lower())):
+            for word in _KNOWN.findall(part):
+                out.update(_ALLERGEN_ALIASES[word])
+            rest = _KNOWN.sub(" ", part)
+            others = _UNLABELLED.findall(rest)
+            out.update(others)
+            if rest == part and not others:
+                words = [w for w in rest.split() if w not in _AROUND]
+                name = "_".join(words)
+                if name:
+                    out.add(name[:-1] if name.endswith("s") and not name.endswith("ss") else name)
     return sorted(out)
 
 

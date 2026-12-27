@@ -324,6 +324,13 @@ _SAYS_CANCELLED = re.compile(
     re.IGNORECASE,
 )
 
+# A yes lifts the spending limit only if this is what was asked, not after "stick to one, or pick something cheaper?".
+_ASKS_TO_GO_OVER = re.compile(
+    r"\b(?:ok|okay|fine|alright|all right|go(?:ing)? (?:over|above|ahead)|raise|increase|exceed|anyway|proceed|"
+    r"continue|chalega|theek|thik)\b[^?.!\n]*\?",
+    re.IGNORECASE,
+)
+
 
 # --- One chat turn ---------------------------------------------------------------------------------
 
@@ -462,6 +469,7 @@ class Turn:
                     self.history = before
                     await asyncio.to_thread(self._save)
                     raise
+        self.state["over_limit"] = self.state["over_limit"] and bool(_ASKS_TO_GO_OVER.search(self.reply))
         self.state["asked"] = "?" in self.reply and not (self.previewed or self.cart_changed or self.order_seen)
         await asyncio.to_thread(self._save)
         self.emit({"type": "done", "usage": self.usage.as_event()})

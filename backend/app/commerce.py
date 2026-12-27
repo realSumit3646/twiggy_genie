@@ -12,15 +12,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from . import intent
 from . import schemas as s
 from .config import get_settings
 from .db import utcnow
 from .geo import distance_km, travel_minutes
-from .guardrails import Rules, safe_description, unverifiable, violations
+from .guardrails import Rules, normalize_allergens, safe_description, unverifiable, violations
 from .models import Cart, CartItem, Confirmation, Dish, Order, OrderItem, Restaurant, User
 
 MAX_QUANTITY = 50
@@ -102,44 +103,116 @@ def _check_orderable(user: User, r: Restaurant, d: Dish, rules: Rules) -> None:
 
 # Words people use that describe a filter or nothing at all, rather than a dish.
 _FILLER = set(
-    "a an and any the some something anything me i want get give order food dish dishes meal lunch dinner breakfast "
-    "snack for with without of in from near please good nice best tasty spicy mild hot light veg vegetarian jain "
-    "nonveg non cheap restaurant restaurants under below free allergy style".split()
+    "a about achha affordable afternoon all also am amazing an and another any anything approx are around arrive "
+    "arrives arriving as asap at aur authentic awesome be best better bhai both box breakfast bucks budget but can "
+    "chahiye cheap cheaper cheapest child children choice classic cost costing couple crave craving de delicious "
+    "deliver delivered delivery dena dinner dish dishes do each eight evening extra family famous fast favorite "
+    "favourite feel feeling few five food for four free fresh friend friends from get give good great guest guests "
+    "hai half has have having high highly ho home hot hour hungry hurry i idea im in inr inside is issue it item "
+    "items its just ka kar karo ke khana khane ki kid kids kind ko kuch late least less lets light like limit look "
+    "looking lot love lunch mangwa mangwao many max maximum may me meal mein min mine minimum mood more morning "
+    "most mujhe my near nearby need nice night nine no non nonveg not now of office on one only option options or "
+    "order ordering our pack people per person persons piece pieces plate plates please pls popular portion "
+    "portions preference price priced prices problem qty quality quantity quick quickly rated rating ratings reach "
+    "really recommend restaurant restaurants right rs rupee rupees rush sa se serving servings seven show similar "
+    "six snack so some something soon star stars style suggest take tasty ten than that the these this three to "
+    "today tonight too top try two type under up upto us veg vegetarian very wala wali want we what which with "
+    "within would x yaar you your yummy".split()
 )
-_SYNONYMS = {"sweet": "dessert", "mithai": "dessert", "murgh": "chicken", "biriyani": "biryani", "briyani": "biryani"}
+_SYNONYMS = {
+    "sweet": "dessert", "mithai": "dessert", "meetha": "dessert", "murgh": "chicken", "murg": "chicken",
+    "murgi": "chicken", "anda": "egg", "gosht": "mutton", "machli": "fish", "jhinga": "prawn", "shrimp": "prawn",
+    "chawal": "rice", "biriyani": "biryani", "briyani": "biryani",
+}
 
 
 def _tokens(text: str) -> list[str]:
     out = []
     for word in re.findall(r"[a-z0-9]+", text.lower()):
-        if word in _FILLER:
-            continue
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
+        if word in _FILLER or f"{word}s" in _FILLER or (len(word) == 1 and not word.isdigit()):
+            continue
         out.append(_SYNONYMS.get(word, word))
     return out
 
 
-_NEGATED = re.compile(r"\b(?:no|without|non)[\s-]+(tree[\s-]nuts?|(?!veg)[a-z]+)|\b(tree[\s-]nut|[a-z]+)[\s-]free\b")
+_NEGATED = re.compile(
+    r"\b(?:no|without)\s+(?:any\s+)?(?!veg|non|limit|rush|hurry|problem|issue|preference|idea|more)([a-z]+)"
+    r"|\b(?!veg|with|and|for)([a-z]+)[\s-]free\b(?!\s+(?:home\s+)?deliver)"
+)
+_TIMES = re.compile(r"\b\d+\s?x\b|\bx\s?\d+\b")
+_TIME = re.compile(
+    r"\b(?:(?:in|within|under|below|less|than|max|about|around|upto|up|to|at|most)\s+)*"
+    r"(?:(\d{1,3})\s*-?\s*min(?:ute)?s?|half (?:an )?hour|(\d|an|one|two)\s*(?:hours?|hrs?))\b"
+)
+_SPICY = r"(?:spicy|spiciest|teekha|teekhi|tikha|tikhi)"
+_MILD = re.compile(
+    rf"\b(?:not|non|less|no|low|without|kam|zero)[\s-]+(?:(?:too|very|so|much|that)\s+)*(?:{_SPICY}|spice)\b|\bmild\b"
+)
+_HOT = re.compile(rf"\b(very|extra|super|really|extremely|bahut)?\s*{_SPICY}\b")
+_EITHER = re.compile(r"\bveg(?:etarian)?\s*(?:or|and|/|&|,)\s*non[\s-]?veg(?:etarian)?\b")
+_NO_MEAT = re.compile(r"\b(?:no|without)\s+(?:any\s+)?(?:meat|non[\s-]?veg)\b|\bmeat[\s-]?(?:less|free)\b")
+_MEAT = re.compile(r"\bnon[\s-]?veg(?:etarian)?\b|\bmeat\b")
 
 
-def _read_query(query: str) -> tuple[str, list[str], str | None]:
-    """Split search text into (dish words, allergens to avoid, diet), so "gluten free veg biryani" works as meant.
+@dataclass
+class _Query:
+    """What a search text says. "spicy veg biryani for two under 300, no nuts" is one dish word and four filters."""
 
-    These can only add rules on top of the profile.
-    """
+    text: str  # what is left: dish, cuisine and restaurant words
+    avoid: list[str]
+    diet: str | None = None
+    meat: bool = False
+    max_price: int | None = None
+    max_eta: int | None = None
+    min_spice: int | None = None
+    max_spice: int | None = None
+
+    def understood(self) -> str:
+        parts = [
+            f"up to ₹{self.max_price}" if self.max_price else "",
+            f"within {self.max_eta} minutes" if self.max_eta else "",
+            f"spice level {self.min_spice} or more" if self.min_spice else "",
+            f"spice level {self.max_spice} or less" if self.max_spice else "",
+            "non-vegetarian" if self.meat else "",
+            f"{self.diet} only" if self.diet else "",
+            f"without {', '.join(a.replace('_', ' ') for a in self.avoid)}" if self.avoid else "",
+        ]
+        return ", ".join(p for p in parts if p)
+
+
+def _read_query(query: str) -> _Query:
+    """Turn the filters in a search text into real ones. Diet and allergens only add to the profile's."""
     text = query.lower()
-    avoid = [a or b for a, b in _NEGATED.findall(text)]
-    text = _NEGATED.sub(" ", text)
-    diet = None
+    out = _Query("", [])
+    if m := _TIME.search(text):
+        hours = {"an": 1, "one": 1, "two": 2}.get(m[2] or "", m[2] or 0.5)
+        out.max_eta = int(m[1] or 60 * float(hours)) or None
+        text = _TIME.sub(" ", text)
+    out.max_price, text = intent.split_limit(text)
+    if _MILD.search(text):
+        out.max_spice, text = 2, _HOT.sub(" ", _MILD.sub(" ", text))
+    elif m := _HOT.search(text):
+        out.min_spice, text = 4 if m[1] else 3, _HOT.sub(" ", text)
+    out.avoid, text = intent.split_allergens(text)
+    if _NO_MEAT.search(text):
+        out.diet, text = "eggetarian", _NO_MEAT.sub(" ", text)
+    text = _EITHER.sub(" ", text)
+    if _MEAT.search(text):
+        out.meat, text = True, _MEAT.sub(" ", text)
+    out.avoid += normalize_allergens(a or b for a, b in _NEGATED.findall(text))
+    text = _TIMES.sub(" ", _NEGATED.sub(" ", text))
     if re.search(r"\bvegan\b", text):
-        diet, avoid = "veg", [*avoid, "dairy", "egg"]
-        text = text.replace("vegan", " ")
+        out.diet, out.avoid = "veg", sorted({*out.avoid, "dairy", "egg"})
     elif re.search(r"\bjain\b", text):
-        diet = "jain"
-    elif re.search(r"(?<!non )(?<!non-)\b(?:veg|vegetarian)\b", text):
-        diet = "veg"
-    return text, avoid, diet
+        out.diet = "jain"
+    elif re.search(r"\beggetarian\b", text):
+        out.diet = "eggetarian"
+    elif re.search(r"\b(?:veg|vegetarian|veggie)\b", text):
+        out.diet = "veg"
+    out.text = re.sub(r"\b(?:vegan|jain|eggetarian|veggie)\b", " ", text)
+    return out
 
 
 def _has(word: str, words: set[str]) -> bool:
@@ -157,6 +230,16 @@ def _match(words: list[str], d: Dish, r: Restaurant) -> tuple[int, bool]:
     if name <= set(words) and all(_has(w, food) for w in words if w not in name):
         return len(words), True
     return sum(_has(w, food) for w in words), all(_has(w, name) for w in words)
+
+
+def _without_amounts(db: Session, words: list[str]) -> list[str]:
+    """Drop numbers such as the 2 in "2 chicken biryani", but keep the 96 in "Biryani Hub 96"."""
+    if not any(w.isdigit() for w in words):
+        return words
+    said = set(words)
+    names = [set(_tokens(name)) for name in db.scalars(select(Restaurant.name))]
+    named = {w for name in names if name <= said or said <= name for w in name}
+    return [w for w in words if not w.isdigit() or w in named]
 
 
 def _is_food(db: Session, words: list[str]) -> bool:
@@ -180,17 +263,25 @@ def search(
     max_eta_minutes: int | None = None, veg_only: bool = False, exclude_allergens: list[str] | None = None,
     include_closed: bool = False, sort_by: str = "relevance", limit: int = 6,
 ) -> s.SearchOut:
-    text, avoid, diet = _read_query(query)
-    rules = rules_for(user, [*(exclude_allergens or []), *avoid], diet or ("veg" if veg_only else None))
+    asked = _read_query(query)
+    diet = "veg" if veg_only and asked.diet != "jain" else asked.diet
+    rules = rules_for(user, [*(exclude_allergens or []), *asked.avoid], diet)
     notes = _allergen_notes(rules)
+    if understood := asked.understood():
+        notes.append(f"Filters read from the query: {understood}.")
+    # A filter that was passed as an argument wins over the same filter in the text.
+    max_price = asked.max_price if max_price is None else max_price
+    max_eta_minutes = asked.max_eta if max_eta_minutes is None else max_eta_minutes
+    if min_spice is None and max_spice is None:
+        min_spice, max_spice = asked.min_spice, asked.max_spice
     rows = db.execute(
         select(Dish, Restaurant).join(Restaurant).where(Restaurant.city == user.city)
     ).all()
 
     trips = {r.id: _distance(user, r) for _, r in rows}
-    cuisines = sorted({r.cuisine for _, r in rows})
+    cuisines = sorted({r.cuisine for _, r in rows if r.is_open})
     wanted_cuisine = " ".join(_tokens(cuisine)) if cuisine else ""
-    words = _tokens(text)
+    words = _without_amounts(db, _tokens(asked.text))
 
     pool: list[_Candidate] = []
     others: list[_Candidate] = []  # within the price and time asked for, but not the kind of food
@@ -207,12 +298,13 @@ def search(
             or (min_rating is not None and r.rating < min_rating)
             or (min_spice is not None and d.spice_level < min_spice)
             or (max_spice is not None and d.spice_level > max_spice)
+            or (asked.meat and d.veg_type != "nonveg")
         ):
             if r.is_open:
                 others.append(_Candidate(d, r, eta, score, by_name))
             continue
         if not r.is_open and not include_closed:
-            if words and (score == len(words) or by_name):
+            if (words and (score == len(words) or by_name)) or (wanted_cuisine and not words):
                 closed_names.add(r.name)
             continue
         pool.append(_Candidate(d, r, eta, score, by_name))
@@ -230,12 +322,12 @@ def search(
             f"{hidden} matching dishes were left out for this user's safety: "
             + "; ".join(f"{reason} ({n})" for reason, n in reasons.most_common(4)) + "."
         )
-    if closed_names:
+    if closed_names and (words or not matches):
         notes.append(f"Closed now and left out: {', '.join(sorted(closed_names)[:3])}.")
     if words and not safe:
         if not matches:
             notes.append(f"Nothing in {user.city} matches '{query}' with these filters.")
-        close = [c for c in pool if c.score and not violations(c.dish, rules)]
+        close = [c for c in pool + others if c.score and not violations(c.dish, rules)]
         best = max((c.score for c in close), default=0)
         safe = [c for c in close if c.score == best]
         if safe:
@@ -257,7 +349,7 @@ def search(
 
     order = {
         "price": lambda c: (c.dish.price, -c.dish.rating),
-        "rating": lambda c: (-c.dish.rating, c.dish.price),
+        "rating": lambda c: (-c.restaurant.rating, -c.dish.rating, c.dish.price),
         "eta": lambda c: (c.eta, -c.dish.rating),
     }.get(sort_by, lambda c: (c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
     safe.sort(key=order)
@@ -280,9 +372,12 @@ def search(
 
 
 def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = False) -> s.MenuOut:
-    r = db.get(Restaurant, restaurant_id.strip().upper())
+    key = restaurant_id.strip()
+    by_name = select(Restaurant).where(func.lower(Restaurant.name) == key.lower())
+    r = db.get(Restaurant, key.upper()) or db.scalar(by_name)
     if r is None:
-        raise CommerceError("NOT_FOUND", f"There is no restaurant {restaurant_id}.", 404)
+        raise CommerceError(
+            "NOT_FOUND", f"There is no restaurant {key}. Use an id from search_restaurants, such as R001.", 404)
     rules = rules_for(user)
     dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r.id).order_by(Dish.id)).all()
     out = [_dish_out(user, r, d, rules) for d in dishes]
@@ -336,6 +431,13 @@ def _cart_out(db: Session, user: User, cart: Cart) -> s.CartOut:
     notes = []
     if total > user.budget:
         notes.append(f"Total ₹{total} is above the user's usual budget of ₹{user.budget}. Tell them.")
+    rules = rules_for(user)
+    for item in cart.items:  # the profile or the menu may have changed since the dish was added
+        if broken := violations(item.dish, rules):
+            reasons = " and ".join(reason for _, reason in broken)
+            notes.append(f"{item.dish.name} ({item.dish_id}) can no longer be ordered: it {reasons}. Remove it.")
+    if r and not r.is_open:
+        notes.append(f"{r.name} is closed now and is not taking orders.")
     return s.CartOut(
         restaurant_id=r.id if r else None, restaurant_name=r.name if r else None, items=lines,
         item_count=sum(line.quantity for line in lines), total=total,
@@ -362,7 +464,9 @@ def add_to_cart(
     _check_quantity(quantity, 1)
     d = db.get(Dish, dish_id.strip().upper(), options=[joinedload(Dish.restaurant)])
     if d is None:
-        raise CommerceError("NOT_FOUND", f"There is no dish {dish_id}.", 404)
+        raise CommerceError(
+            "NOT_FOUND", f"There is no dish with the id {dish_id}. Use an id such as D0001 from search_restaurants or "
+            "get_menu.", 404)
     _check_orderable(user, d.restaurant, d, rules_for(user, exclude_allergens))
 
     cart = _cart(db, user, lock=True)
@@ -511,14 +615,15 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
             f"confirmation_id {second.id}", confirmation_id=second.id, total=conf.total,
         )
 
-    # Atomic claim: of two simultaneous requests with the same id, only one can match this row.
-    claimed = db.execute(
-        update(Confirmation).where(Confirmation.id == conf.id, Confirmation.used_at.is_(None))
-        .values(used_at=utcnow()).execution_options(synchronize_session=False)
+    # Atomic claims: of simultaneous requests with the same id, or with several ids for the same cart, only one can
+    # match these rows. This holds on databases without row locks too.
+    claims = (
+        update(Confirmation).where(Confirmation.id == conf.id, Confirmation.used_at.is_(None)).values(used_at=utcnow()),
+        update(Cart).where(Cart.user_id == user.id, Cart.version == cart.version).values(version=cart.version + 1),
     )
-    if claimed.rowcount != 1:
+    if any(db.execute(claim.execution_options(synchronize_session=False)).rowcount != 1 for claim in claims):
         db.rollback()
-        raise CommerceError("CONFIRMATION_USED", "No new order was placed: this confirmation id was already used.")
+        raise CommerceError("CONFIRMATION_USED", "No new order was placed: this cart was already ordered.")
 
     order = Order(
         id="ORD-" + secrets.token_hex(4).upper(), user_id=user.id, restaurant_id=r.id, confirmation_id=conf.id,
@@ -529,7 +634,6 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
     )
     db.add(order)
     cart.items.clear()
-    cart.version += 1
     try:
         db.commit()
     except IntegrityError as exc:

@@ -181,6 +181,35 @@ def test_simultaneous_requests_create_one_order(person):
     assert len(me.ok("order_history")["orders"]) == 1
 
 
+def test_one_cart_cannot_become_several_orders(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    ids = [me.ok("preview_order")["confirmation_id"] for _ in range(6)]
+
+    def place(cid):
+        return me.http.post("/api/orders", json={"confirmation_id": cid}).status_code
+
+    with ThreadPoolExecutor(6) as pool:
+        codes = list(pool.map(place, ids))
+    assert codes.count(200) == 1 and set(codes) <= {200, 409}, codes
+    assert len(me.ok("order_history")["orders"]) == 1
+
+
+def test_names_in_place_of_ids(person):
+    me = person()
+    assert me.ok("get_menu", restaurant_id="chaat hub 1")["restaurant"]["id"] == "R001"
+    assert "Use an id" in me.refused("get_menu", restaurant_id="Pizza Palace")
+    assert "Use an id such as D0001" in me.refused("add_to_cart", dish_id="Masala Dosa")
+
+
+def test_cart_says_when_a_dish_can_no_longer_be_ordered(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0010")  # Lemon Rice, with peanuts
+    assert me.ok("view_cart")["notes"] == []
+    me.http.patch("/api/me", json={"allergens": ["ground nuts"]}).raise_for_status()
+    assert any("contains peanut" in note for note in me.ok("view_cart")["notes"])
+
+
 # ------------------------------------------------------------------ budget
 
 

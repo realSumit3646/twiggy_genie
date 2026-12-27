@@ -237,6 +237,18 @@ def test_spending_limit_comes_from_the_user_not_the_model(genie):
     assert of(events, "preview")
 
 
+@pytest.mark.parametrize(("question", "lifted"), [
+    ("That is ₹343, over your ₹300 limit. Is that okay, or shall I find something cheaper?", True),
+    ("₹343 is above your limit. Would you like to go over it?", True),
+    ("That comes to ₹343, over your ₹300 limit. Would you like to stick to one, or pick another dish?", False),
+])
+def test_yes_lifts_the_limit_only_when_that_was_the_question(genie, question, lifted):
+    chat = genie()
+    chat("a dosa under 300", calls("add_to_cart", dish_id=SAFE), calls("preview_order"), says(question))
+    events = chat("yes", calls("preview_order"), says("Here it is. Reply yes."))
+    assert bool(of(events, "preview")) == lifted and chat.orders() == []
+
+
 def test_review_order_needs_no_model(genie):
     chat = genie()
     chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))

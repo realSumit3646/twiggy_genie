@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,7 +21,8 @@ router = APIRouter(prefix="/api")
 Diet = Annotated[str, AfterValidator(normalize_diet)]
 City = Annotated[str, AfterValidator(normalize_city)]
 Allergens = Annotated[
-    list[Annotated[str, Field(max_length=40)]], Field(max_length=30), AfterValidator(normalize_allergens)]
+    list[Annotated[str, Field(max_length=80)]], Field(max_length=30), AfterValidator(normalize_allergens),
+    BeforeValidator(lambda v: [v] if isinstance(v, str) else v)]
 Email = Annotated[
     str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"), AfterValidator(lambda v: v.strip().lower())]
 
@@ -75,8 +76,17 @@ class EvalProfile(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _null_means_default(cls, data):
-        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+    def _tidy(cls, data):
+        """Null means the default. A misnamed allergy field must not be ignored, because that would be unsafe."""
+        if not isinstance(data, dict):
+            return data
+        if isinstance(data.get("profile"), dict):
+            data = {**data["profile"], **data}
+        data = {k: v for k, v in data.items() if v is not None}
+        for name in ("allergies", "allergy", "allergen"):
+            if name in data:
+                data.setdefault("allergens", data[name])
+        return data
 
 
 class TokenIn(BaseModel):

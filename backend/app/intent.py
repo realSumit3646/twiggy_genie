@@ -5,7 +5,7 @@ These decide what is allowed to happen, so they are plain rules that can be test
 
 import re
 
-from .guardrails import _ALLERGEN_ALIASES, ALLERGENS, normalize_allergens
+from .guardrails import _ALLERGEN_ALIASES, _KNOWN, UNLABELLED, normalize_allergens
 
 # --- Agreement -------------------------------------------------------------------------------------
 
@@ -188,9 +188,9 @@ _LIFT = re.compile(
 )
 
 
-def parse_limit(text: str) -> int | None:
-    """The most the user is willing to pay, in rupees. "under 30 minutes" is a time, not a price."""
-    found: list[int] = []
+def split_limit(text: str) -> tuple[int | None, str]:
+    """(the most the user is willing to pay in rupees, the text without it). "under 30 minutes" is not a price."""
+    found: list[tuple[int, int, int]] = []
     for pattern in _LIMIT_PATTERNS:
         for m in pattern.finditer(text):
             # A regex can shorten "300 minutes" to "30"; only accept whole numbers.
@@ -198,8 +198,15 @@ def parse_limit(text: str) -> int | None:
                 continue
             value = float(m.group(1).replace(",", "")) * (1000 if m.group(2) else 1)
             if value >= 20:
-                found.append(int(value))
-    return found[-1] if found else None
+                found.append((int(value), *m.span()))
+    if not found:
+        return None, text
+    amount, start, end = found[-1]
+    return amount, f"{text[:start]} {text[end:]}"
+
+
+def parse_limit(text: str) -> int | None:
+    return split_limit(text)[0]
 
 
 def lifts_limit(text: str) -> bool:
@@ -209,19 +216,26 @@ def lifts_limit(text: str) -> bool:
 # --- Allergies and diet ----------------------------------------------------------------------------
 
 # "no paneer" is usually a taste, not a dairy allergy, so foods like that only count after "allergic to".
-_TASTE_WORDS = {"paneer", "cheese", "butter", "ghee", "curd"}
-_AVOIDABLE = (set(ALLERGENS) | set(_ALLERGEN_ALIASES) | {"tree nut", "fish", "sesame", "mustard"}) - _TASTE_WORDS
-_AVOID = "|".join(sorted((re.escape(w).replace("_", "[ _-]?") for w in _AVOIDABLE), key=len, reverse=True))
+_TASTE_WORDS = set(
+    "paneer cheese butter ghee curd dahi yogurt yoghurt cream malai khoya mawa buttermilk lassi mayonnaise mayo bread "
+    "atta suji sooji rava tofu eggless".split()
+)
+_AVOIDABLE = (set(_ALLERGEN_ALIASES) | set(UNLABELLED)) - _TASTE_WORDS
+_AVOID = "|".join(w.replace(" ", "[ _-]?") for w in sorted(_AVOIDABLE, key=len, reverse=True))
 _AVOID_PATTERNS = [
     re.compile(
-        rf"\b(?:no|without|avoid|bina|except|skip|zero)\s+(?:any\s+|the\s+)?((?:{_AVOID})(?:e?s)?)\b", re.IGNORECASE
+        r"\b(?:no|without|avoid|avoiding|bina|except|skip|zero|minus|exclude|excluding|not containing|"
+        r"(?:do not|don'?t) (?:want|include|add|put|have|eat))\s+(?:any\s+|the\s+)?"
+        rf"((?:{_AVOID})(?:e?s)?)\b", re.IGNORECASE
     ),
     re.compile(rf"\b((?:{_AVOID})(?:e?s)?)[ -]?free\b", re.IGNORECASE),
+    re.compile(r"\b(egg)[ -]?less\b", re.IGNORECASE),
     re.compile(
-        rf"\b((?:{_AVOID})(?:e?s)?)\s+(?:nahi|nahin|mat|allergy|allergies|se allergy|ki allergy|allergic)\b",
-        re.IGNORECASE,
+        rf"\b((?:{_AVOID})(?:e?s)?)\s+(?:nahi|nahin|mat|allergy|allergies|se allergy|ki allergy|allergic|"
+        r"intoleran(?:t|ce))\b", re.IGNORECASE,
     ),
 ]
+_BEFORE_FREE = re.compile(rf"((?:{_AVOID})(?:e?s)?)\s*(?:,|and|or|&)\s*$", re.IGNORECASE)
 _MORE_AVOID = re.compile(rf"^\s*(?:,|and|or|aur|ya|&)\s*(?:no\s+)?((?:{_AVOID})(?:e?s)?)\b", re.IGNORECASE)
 _ALLERGIC_TO = re.compile(r"(?<!not )\ballerg(?:ic|y|ies) (?:to|of|from)\s+([a-z ,&-]+)", re.IGNORECASE)
 _CLAUSE_END = re.compile(
@@ -234,23 +248,37 @@ _CLEARED = re.compile(
 )
 
 
-def stated_allergens(text: str) -> list[str]:
-    """Allergens the user asked to avoid in this message, in the dataset's labels."""
+def split_allergens(text: str) -> tuple[list[str], str]:
+    """(allergens the text asks to avoid, in the dataset's labels, and the text without those words)."""
     found: list[str] = []
+    spans: list[tuple[int, int]] = []
     for pattern in _AVOID_PATTERNS:
         for m in pattern.finditer(text):
             found.append(m.group(1))
-            end = m.end()
+            start, end = m.span()
             while more := _MORE_AVOID.match(text[end:]):  # "no peanuts or dairy"
                 found.append(more.group(1))
                 end += more.end()
+            if text[start:end].lower().endswith("free") and (first := _BEFORE_FREE.search(text[:start])):
+                found.append(first.group(1))  # "gluten and dairy free"
+                start = first.start()
+            spans.append((start, end))
     for m in _ALLERGIC_TO.finditer(text):
         clause = _CLAUSE_END.split(m.group(1))[0]
+        spans.append((m.start(), m.start(1) + len(clause)))
         for part in re.split(r",|&|\band\b|\bor\b", clause):
-            words = part.split()
-            if 0 < len(words) <= 2:
-                found.append(" ".join(words))
-    return normalize_allergens(found)
+            if 0 < len(part.split()) <= 2 or _KNOWN.search(part.lower()):
+                found.append(part)
+    rest, done = "", 0
+    for start, end in sorted(spans):  # matches can overlap, as in "no peanut allergy"
+        rest += text[done:start] + " "
+        done = max(done, end)
+    return normalize_allergens(found), rest + text[done:]
+
+
+def stated_allergens(text: str) -> list[str]:
+    """Allergens the user asked to avoid in this message, in the dataset's labels."""
+    return split_allergens(text)[0]
 
 
 def cleared_allergens(text: str) -> list[str]:

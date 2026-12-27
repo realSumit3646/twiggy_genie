@@ -22,7 +22,8 @@ curl -X POST https://twiggy-genie-ruddy-alpha.vercel.app/api/eval/token \
 ```
 
 `diet` is `veg`, `jain`, `eggetarian` or `nonveg`. `city` is Bengaluru, Mumbai, Delhi, Hyderabad, Chennai or Pune.
-Everyday allergy words are understood: `nuts` covers peanut and tree nut, `milk` means dairy. The token lasts two days.
+Everyday allergy words are understood: `nuts` covers peanut and tree nut, `cashew nuts` means tree nut, `lactose
+intolerant` means dairy. The token lasts two days.
 
 With a real account, sign up in the web app and open **Connect your assistant** to create and revoke tokens.
 
@@ -61,7 +62,7 @@ address and breaks them; excluding the site in its settings fixes that.
 
 | Tool | What it does | What it refuses |
 |---|---|---|
-| `search_restaurants` | Finds dishes in the user's city by words, cuisine, price, rating, spice and delivery time | Never lists a dish that breaks the user's diet or allergies |
+| `search_restaurants` | Finds dishes in the user's city by cuisine, price, rating, spice and delivery time, or from plain words such as "spicy dinner for two under 300, no nuts" | Never lists a dish that breaks the user's diet or allergies |
 | `get_menu` | One restaurant's menu, with `orderable` and the reason for each blocked dish | |
 | `add_to_cart` | Adds a dish by id | Allergens, wrong diet, closed restaurants, other cities, mixing restaurants |
 | `update_cart_item` | Sets a quantity, 0 removes the dish | Same checks |

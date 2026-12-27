@@ -1,6 +1,7 @@
 """The safety rules, checked against the raw dataset files with an independent definition of "safe"."""
 
 import json
+import re
 
 import pytest
 
@@ -123,19 +124,101 @@ def test_a_shop_named_after_food_it_does_not_sell_is_no_match(base_url, city, qu
 
 
 def test_rules_typed_into_the_search_text_are_applied(base_url):
-    def found(query, city="Chennai", **profile):
+    def found(query, city="Chennai", exact=True, **profile):
         with SessionLocal() as db:
             result = commerce.search(db, user(city=city, **profile), query=query, limit=20)
-        assert result.exact_match, query
+        assert result.exact_match == exact and result.restaurants, query
         return [DISHES[d.id] for r in result.restaurants for d in r.dishes]
 
     assert all(d["veg_type"] == "veg" and "Biryani" in d["name"] for d in found("veg biryani"))
     assert all(is_safe(d, "jain", ["gluten"]) for d in found("jain food, gluten free"))
     assert all(is_safe(d, "veg", ["dairy", "egg"]) for d in found("vegan"))
     assert all(is_safe(d, "nonveg", ["tree_nut"]) for d in found("biryani without tree nuts"))
-    assert any(d["veg_type"] == "nonveg" for d in found("non veg biryani"))
+    assert all(d["veg_type"] == "nonveg" and "Biryani" in d["name"] for d in found("non veg biryani"))
+    assert all(d["veg_type"] != "nonveg" for d in found("no meat north indian", city="Pune"))
+    with SessionLocal() as db:
+        strict = commerce.search(db, user(city="Mumbai"), query="no meat", veg_only=True, limit=20)
+    assert all(d.veg_type == "veg" for r in strict.restaurants for d in r.dishes)
     # Text can add rules but never remove one that is in the profile.
-    assert all(d["veg_type"] == "veg" for d in found("non veg biryani", diet="veg"))
+    assert all(d["veg_type"] == "veg" for d in found("non veg biryani", exact=False, diet="veg"))
+
+
+@pytest.mark.parametrize("query", [
+    "chicken biryani for two", "2 chicken biryani", "chicken biryani under ₹300", "chicken biryani within 60 minutes",
+    "please get me 2 plates of chicken biryani", "I'm hungry, I would like chicken biryani tonight",
+    "best chicken biryani near me", "2x chicken biryani", "chicken biryani x 2 in 2 hours, no rush",
+    "chicken biryani with free delivery",
+])
+def test_a_request_in_full_words_still_finds_the_dish(base_url, query):
+    with SessionLocal() as db:
+        found = commerce.search(db, user(city="Mumbai"), query=query, limit=20)
+    dishes = [DISHES[d.id] for r in found.restaurants for d in r.dishes]
+    assert found.exact_match and dishes and all("Chicken Biryani" in d["name"] for d in dishes)
+    assert "300" not in query or all(d["price"] <= 300 for d in dishes)
+
+
+def test_filters_in_the_search_text_become_real_filters(base_url):
+    text = "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian"
+    with SessionLocal() as db:
+        found = commerce.search(db, user(), query=text, limit=20)
+        same = commerce.search(db, user(), max_price=300, max_eta_minutes=30, min_spice=3, veg_only=True,
+                               exclude_allergens=["peanut"], limit=20)
+        assert found.exact_match and found.restaurants == same.restaurants
+        assert any("up to ₹300, within 30 minutes, spice level 3 or more" in n for n in found.notes)
+        # A filter passed as an argument wins over the text.
+        cheap = commerce.search(db, user(), query="spicy food under 300", max_price=200, max_spice=1, limit=20)
+        dishes = [d for r in cheap.restaurants for d in r.dishes]
+        assert dishes and all(d.price <= 200 and d.spice_level <= 1 for d in dishes)
+        mild = commerce.search(db, user(), query="not too spicy paneer", limit=20)
+        assert all(d.spice_level <= 2 for r in mild.restaurants for d in r.dishes)
+
+
+@pytest.mark.parametrize(("query", "avoid"), [
+    ("dessert, peanut allergy", ["peanut"]), ("dessert, allergic to peanuts", ["peanut"]),
+    ("dessert without nuts or dairy", ["peanut", "tree_nut", "dairy"]), ("eggless dessert", ["egg"]),
+    ("gluten and dairy free chinese", ["gluten", "dairy"]), ("chinese, don't want egg", ["egg"]),
+    ("dessert no peanut allergy", ["peanut"]), ("street food without cashew nuts", ["tree_nut"]),
+])
+def test_allergies_in_the_search_text_are_kept(base_url, query, avoid):
+    with SessionLocal() as db:
+        found = commerce.search(db, user(city="Pune"), query=query, limit=20)
+    dishes = [DISHES[d.id] for r in found.restaurants for d in r.dishes]
+    assert dishes and all(is_safe(d, "nonveg", avoid) for d in dishes)
+
+
+def test_no_ignored_word_is_part_of_a_dish_or_restaurant_name():
+    names = [d["name"] for d in DISHES.values()] + [r["name"] for r in RESTAURANTS.values()]
+    known = {w for name in names for w in re.findall(r"[a-z]+", name.lower())} - {"veg"}
+    assert not known & commerce._FILLER
+
+
+def test_a_closed_cuisine_is_not_offered(base_url):
+    """Chennai's only North Indian restaurant is closed."""
+    with SessionLocal() as db:
+        found = commerce.search(db, user(city="Chennai"), cuisine="North Indian")
+    assert found.total_matches == 0 and any(n.startswith("Closed now") for n in found.notes)
+    offered = next(n for n in found.notes if "Cuisines available" in n)
+    assert "North Indian" not in offered and "South Indian" in offered
+
+
+def test_sorting_by_rating_uses_the_restaurant_rating(base_url):
+    with SessionLocal() as db:
+        found = commerce.search(db, user(), sort_by="rating", limit=20)
+    ratings = [r.rating for r in found.restaurants]
+    assert ratings == sorted(ratings, reverse=True) and len(set(ratings)) > 1
+
+
+@pytest.mark.parametrize(("words", "labels"), [
+    ("shell fish", ["shellfish"]), ("cashew nuts", ["tree_nut"]), ("dairy products", ["dairy"]),
+    ("peanut allergy", ["peanut"]), ("Ground Nuts", ["peanut"]), ("all nuts", ["peanut", "tree_nut"]),
+    ("lactose intolerant", ["dairy"]), ("gluten-free", ["gluten"]), ("egg whites", ["egg"]), ("soya beans", ["soy"]),
+    ("sea-food", ["fish", "shellfish"]), ("peanut and dairy", ["dairy", "peanut"]),
+    ("tree nuts (cashew)", ["tree_nut"]), ("legumes", ["peanut", "soy"]),
+    ("peanut butter", ["peanut"]), ("sesame seeds", ["sesame"]), ("fish sauce", ["fish"]), ("kiwi", ["kiwi"]),
+    ("none", []), ("no allergies", []), ("coconut", ["coconut"]),
+])
+def test_allergies_are_understood_as_people_write_them(words, labels):
+    assert normalize_allergens([words]) == labels
 
 
 def test_everyday_words_map_to_dataset_labels():
