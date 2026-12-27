@@ -176,3 +176,20 @@ def test_errors_have_one_shape_and_say_nothing_about_the_inside(member, monkeypa
     monkeypatch.setattr(commerce, "view_cart", refuse)
     refused = member.get("/api/cart")
     assert refused.status_code == 422 and "INSERT" not in refused.text and "PostgreSQL" not in refused.text
+
+
+def test_other_websites_reach_only_mcp_and_the_evaluation_token(web):
+    ask = {"Origin": "https://inspector.example", "Access-Control-Request-Method": "POST"}
+    wanted = "authorization,content-type,mcp-protocol-version,mcp-session-id,last-event-id"
+    for path in ("/mcp", "/api/eval/token"):
+        allowed = web.options(path, headers=ask | {"Access-Control-Request-Headers": wanted})
+        assert allowed.status_code == 200 and allowed.headers["access-control-allow-origin"] == "*"
+        assert set(wanted.split(",")) <= set(allowed.headers["access-control-allow-headers"].lower().split(", "))
+        assert "access-control-allow-credentials" not in allowed.headers
+    token = web.post("/api/eval/token", json={}, headers={"Origin": "https://inspector.example"})
+    assert "Mcp-Session-Id" in token.headers["access-control-expose-headers"]
+    for path in ("/api/auth/login", "/api/cart/items", "/api/chat"):
+        refused = web.options(path, headers=ask | {"Access-Control-Request-Headers": "content-type"})
+        assert refused.status_code == 405 and "access-control-allow-origin" not in refused.headers
+    guess = web.post("/api/auth/login", json={"email": "a@b.co", "password": "x"}, headers={"Origin": "https://a.example"})
+    assert guess.status_code == 401 and "access-control-allow-origin" not in guess.headers

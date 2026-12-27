@@ -30,9 +30,22 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Twiggy", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", redoc_url=None,
               swagger_ui_oauth2_redirect_url=None, openapi_url="/api/openapi.json")
 
-# Lets browser-based MCP clients call /mcp with a bearer token. Cookies are never allowed cross-origin.
+OPEN_PATHS = {"/mcp", "/.well-known/oauth-protected-resource/mcp", "/api/eval/token"}
+
+
+class OpenCORS(CORSMiddleware):
+    """Browser-based MCP clients on any website may call these paths with a bearer token. Cookies are never allowed.
+    The rest of the API answers only our own pages."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] in OPEN_PATHS:
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE"],
+    OpenCORS, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "Accept", "Last-Event-ID", "Mcp-Session-Id",
                    "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name"],
     expose_headers=["Mcp-Session-Id", "WWW-Authenticate"],
