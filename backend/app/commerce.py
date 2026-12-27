@@ -592,12 +592,10 @@ def _checked_cart(db: Session, user: User, extra_allergens: list[str] | None = N
     return cart, r
 
 
-def _above(user: User, total: int) -> str | None:
-    """What a total is above when the user has to agree to it twice: their own budget, Rs 2,000 or both."""
+def _above(total: int) -> str | None:
+    """The amount a total has passed when the user has to agree to it twice."""
     threshold = get_settings().high_value_threshold
-    passed = [f"the user's budget of ₹{user.budget}"] if total > user.budget else []
-    passed += [f"₹{threshold:,}"] if total > threshold else []
-    return " and ".join(passed) or None
+    return f"₹{threshold:,}" if total > threshold else None
 
 
 def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Confirmation:
@@ -636,7 +634,10 @@ def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: 
 
     message = "Not ordered yet. Show this to the user and call place_order only after they clearly say yes."
     warnings = _allergen_notes(rules_for(user, exclude_allergens))
-    if above := _above(user, total):
+    if total > user.budget:
+        warnings.append(f"₹{total} is above the usual budget of ₹{user.budget}.")
+        message += f" Tell them it is above their usual budget of ₹{user.budget}."
+    if above := _above(total):
         warnings.append(f"₹{total} is above {above}, so the user must confirm twice.")
         message += f" Tell them it is above {above} and that you will ask once more after that yes."
     return PreviewOut(
@@ -669,7 +670,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
         raise CommerceError(
             "CART_CHANGED", "No order was placed: the cart or address changed after the preview. Preview it again.")
 
-    if conf.stage == 1 and (above := _above(user, conf.total)):
+    if conf.stage == 1 and (above := _above(conf.total)):
         # Asking twice is enforced here: the first id can only ever be exchanged for a second one.
         second = db.get(Confirmation, conf.next_id) if conf.next_id else None
         if second is None or second.expires_at <= utcnow():

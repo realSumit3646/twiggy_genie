@@ -160,7 +160,7 @@ def build_system_prompt(profile: dict, cart: dict, state: dict, notes: list[str]
         f"Time: {now:%A %H:%M} IST, {_meal(now.hour)} time.",
         f"User: {profile['name'] or 'guest'}, in {profile['city']}. Diet: {profile['diet']}.",
         f"Allergies: {', '.join(profile['allergens']) or 'none'}.",
-        f"Budget per order: Rs {profile['budget']}. They may go above it, but Twiggy then asks for a second yes.",
+        f"Usual budget per order: Rs {profile['budget']} (a guide, not a limit).",
     ]
     if limits["allergens"]:
         lines.append(f"Also avoid, as the user said in this chat: {', '.join(limits['allergens'])}.")
@@ -598,21 +598,23 @@ class Turn:
         self.state["pending"] = {"id": confirmation_id, "total": total, "turn": self.state["turn"], "event": event}
         self.emit(event)
 
-    def _above(self, total: int) -> str:
-        """What a total is above when it needs a second yes, in the user's language."""
-        budget, high = self.profile["budget"], get_settings().high_value_threshold
+    def _about_the_total(self) -> str:
+        """Goes with a preview, so that neither the user's own budget nor a second question comes as a surprise."""
+        total, budget, high = self.preview["total"], self.profile["budget"], get_settings().high_value_threshold
         hinglish = self.state["hinglish"]
-        passed = [f"aapke ₹{budget} ke budget" if hinglish else f"your budget of ₹{budget}"] if total > budget else []
-        passed += [f"₹{high:,}"] if total > high else []
-        return (" aur " if hinglish else " and ").join(passed)
-
-    def _will_ask_twice(self) -> str:
-        """Goes with a preview that needs two yeses, so that the second question is no surprise."""
-        if not (above := self._above(self.preview["total"])):
-            return ""
-        if self.state["hinglish"]:
-            return f" Yeh {above} se zyada hai, isliye order karne se pehle ek baar aur confirm karna hoga."
-        return f" It is above {above}, so I will ask you once more before ordering."
+        if total > high:
+            return (
+                f" Yeh ₹{high:,} se zyada hai, isliye order karne se pehle ek baar aur confirm karna hoga."
+                if hinglish
+                else f" It is above ₹{high:,}, so I will ask you once more before ordering."
+            )
+        if total > budget:
+            return (
+                f" Yeh aapke ₹{budget} ke budget se zyada hai."
+                if hinglish
+                else f" It is above your usual budget of ₹{budget}."
+            )
+        return ""
 
     # Placing an order: no model involved.
     async def _place(self, pending: dict) -> None:
@@ -632,7 +634,7 @@ class Turn:
                 f"You can cancel until the kitchen starts cooking."
             )
         elif result.code == "SECOND_CONFIRMATION_REQUIRED" and (second := re.search(r"cnf2_[\w-]+", result.text)):
-            above = self._above(pending["total"])
+            above = f"₹{get_settings().high_value_threshold:,}"
             text = (
                 f"Yeh order ₹{pending['total']} ka hai, {above} se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
                 f'ek baar aur "haan" boliye.'
@@ -648,7 +650,7 @@ class Turn:
             self.say(
                 "That preview was no longer valid, so nothing was ordered. "
                 + (
-                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.{self._will_ask_twice()}'
+                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.{self._about_the_total()}'
                     if fresh.ok
                     else fresh.text
                 )
@@ -780,7 +782,7 @@ class Turn:
         elif not self.reply.strip():
             extra = "Sorry, I lost my way there. What would you like to eat?"
         if self.previewed and not _SAYS_IT_WILL_ASK_AGAIN.search(self.reply):
-            extra = (extra + self._will_ask_twice()).strip()
+            extra = (extra + self._about_the_total()).strip()
         claimed = re.search(r"\border (?:has been |is |was |is now )?(?:placed|confirmed)\b", self.reply, re.IGNORECASE)
         if claimed and not self.order_seen:
             extra = "To be clear, nothing has been ordered yet. " + extra

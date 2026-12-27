@@ -335,30 +335,28 @@ def test_above_2000_needs_two_yeses(genie):
     assert of(chat("yes"), "order")[0]["order"]["total"] == 3430
 
 
-@pytest.mark.parametrize("message,first,second", [
-    ("a dosa", "It is above your budget of ₹300, so I will ask you once more", "above your budget of ₹300, so I need"),
-    ("ek dosa chahiye", "Yeh aapke ₹300 ke budget se zyada hai", "aapke ₹300 ke budget se zyada. Abhi order nahi"),
+@pytest.mark.parametrize("message,said", [
+    ("a dosa", "It is above your usual budget of ₹300."),
+    ("ek dosa chahiye", "Yeh aapke ₹300 ke budget se zyada hai."),
 ])
-def test_above_the_budget_needs_two_yeses_and_says_so_first(genie, message, first, second):
+def test_above_the_budget_is_said_before_the_yes(genie, message, said):
     chat = genie(budget=300)
-    assert first in text(chat(message, calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes or haan.")))
-    asked = chat("yes")
-    assert second in of(asked, "second_confirmation")[0]["message"] and chat.orders() == []
+    assert said in text(chat(message, calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes or haan.")))
     assert of(chat("yes"), "order")[0]["order"]["total"] == 343
 
 
-def test_a_fresh_preview_also_says_it_will_ask_again(genie):
+def test_a_fresh_preview_also_says_it(genie):
     chat = genie(budget=300)
     chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
     chat.change_profile(address="Somewhere else 5")
     events = chat("yes")
-    assert of(events, "preview") and "no longer valid" in text(events) and "ask you once more" in text(events)
-    assert of(chat("yes"), "second_confirmation") and chat.orders() == []
+    assert of(events, "preview") and "no longer valid" in text(events) and "usual budget of ₹300" in text(events)
+    assert chat.orders() == []
 
 
-def test_one_yes_is_enough_within_the_budget(genie):
+def test_nothing_is_said_about_a_total_within_the_budget(genie):
     chat = genie(budget=343)
-    assert "once more" not in text(chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes.")))
+    assert "budget" not in text(chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes.")))
     assert of(chat("yes"), "order")
 
 

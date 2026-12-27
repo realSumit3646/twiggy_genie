@@ -270,23 +270,20 @@ def test_a_preview_refused_for_a_diet_kills_earlier_ids(person):
     assert "CART_CHANGED" in me.refused("place_order", confirmation_id=earlier)
 
 
-def test_above_the_profile_budget_needs_a_second_yes(person):
+def test_above_the_profile_budget_is_said_and_one_yes_is_enough(person):
+    """A sample request is "chicken biryani for two" with no limit: more than a default budget, but what the user wants."""
     me = person(budget=300)
     me.ok("add_to_cart", dish_id="D0001")
     preview = me.ok("preview_order")
-    assert preview["requires_second_confirmation"] and preview["over_budget"]
-    assert "₹343 is above the user's budget of ₹300, so the user must confirm twice." in preview["warnings"]
-    first = me.refused("place_order", confirmation_id=preview["confirmation_id"])
-    assert "SECOND_CONFIRMATION_REQUIRED" in first and "₹343 is above the user's budget of ₹300." in first
-    assert me.ok("order_history")["orders"] == []
-    second = re.search(r"cnf2_[\w-]+", first).group()
-    assert me.ok("place_order", confirmation_id=second)["total"] == 343
+    assert preview["over_budget"] and not preview["requires_second_confirmation"]
+    assert "₹343 is above the usual budget of ₹300." in preview["warnings"] and "usual budget" in preview["message"]
+    assert me.ok("place_order", confirmation_id=preview["confirmation_id"])["total"] == 343
 
 
 @pytest.mark.parametrize("budget,quantity,reason", [
     (343, 1, None),
     (5000, 6, "₹2058 is above ₹2,000."),
-    (2000, 6, "₹2058 is above the user's budget of ₹2000 and ₹2,000."),
+    (2000, 6, "₹2058 is above ₹2,000."),
 ])
 def test_why_a_second_yes_is_needed(person, budget, quantity, reason):
     me = person(budget=budget)
@@ -297,14 +294,6 @@ def test_why_a_second_yes_is_needed(person, budget, quantity, reason):
         assert reason in me.refused("place_order", confirmation_id=preview["confirmation_id"])
     else:
         assert me.ok("place_order", confirmation_id=preview["confirmation_id"])["total"] == 343
-
-
-def test_a_budget_lowered_after_the_preview_counts(person):
-    me = person(budget=500)
-    me.ok("add_to_cart", dish_id="D0001")
-    preview = me.ok("preview_order")
-    me.http.patch("/api/me", json={"budget": 300}).raise_for_status()
-    assert "SECOND_CONFIRMATION_REQUIRED" in me.refused("place_order", confirmation_id=preview["confirmation_id"])
 
 
 def test_search_and_menu_mark_dishes_above_the_budget(person):
