@@ -1,4 +1,7 @@
-"""What tokens may do, limits on guessing and chatting, odd input, and response headers."""
+"""What tokens may do, limits on guessing and chatting, odd input, and response headers.
+
+On Postgres several test processes share one database, so a test changes only the rows of its own user.
+"""
 
 import json
 import uuid
@@ -7,13 +10,14 @@ from datetime import timedelta
 
 import httpx2
 import pytest
-from sqlalchemy import inspect, update
+from sqlalchemy import create_engine, inspect, update
 from sqlalchemy.exc import DataError
 
 from backend.app import commerce, group
 from backend.app.config import get_settings
-from backend.app.db import SessionLocal, engine, utcnow
+from backend.app.db import Base, SessionLocal, utcnow
 from backend.app.models import AuthToken, LoginAttempt
+from backend.app.security import _digest
 
 from .conftest import MCP_URL, in_process, mcp_status, on_server
 from .test_accounts import new_account
@@ -62,6 +66,14 @@ def log_in(member):
         return member.post("/api/auth/login", json={"email": email or member.account["email"], "password": password},
                            headers={"X-Real-IP": f"{network} {address}"}).status_code
 
+    def wait(address, minutes):
+        keys = [_digest(f"{network} {address}"), _digest(f"{member.account['email']} {network} {address}")]
+        with SessionLocal() as db:
+            tries = update(LoginAttempt).where(LoginAttempt.key.in_(keys))
+            assert db.execute(tries.values(at=utcnow() - timedelta(minutes=minutes))).rowcount == 20
+            db.commit()
+
+    go.wait = wait
     return go
 
 
@@ -69,9 +81,9 @@ def test_guessing_is_stopped_without_locking_the_owner_out(log_in):
     assert [log_in("a guess", "thief") for _ in range(12)] == [401] * 10 + [429] * 2
     assert log_in(address="thief") == 429  # even the right password, or the limit would confirm a guess
     assert log_in(address="home") == 200
-    with SessionLocal() as db:
-        db.execute(update(LoginAttempt).values(at=utcnow() - timedelta(minutes=16)))
-        db.commit()
+    log_in.wait("thief", 14)
+    assert log_in(address="thief") == 429
+    log_in.wait("thief", 16)
     assert log_in(address="thief") == 200
 
 
@@ -89,10 +101,21 @@ def test_typos_are_forgotten_after_a_login_and_one_address_cannot_try_many_accou
     assert results == [401] * 20 + [429] * 2
 
 
-def test_newer_tables_are_added_to_a_database_that_is_already_seeded(base_url):
-    LoginAttempt.__table__.drop(engine)
+def test_newer_tables_are_added_to_a_database_that_is_already_seeded(monkeypatch, tmp_path):
+    older = create_engine(f"sqlite:///{(tmp_path / 'older.db').as_posix()}")
+    Base.metadata.create_all(older, tables=[t for name, t in Base.metadata.tables.items() if name != "login_attempts"])
+    assert "login_attempts" not in inspect(older).get_table_names()
+    monkeypatch.setattr(group, "engine", older)
     group.create_tables()
-    assert "login_attempts" in inspect(engine).get_table_names()
+    assert "login_attempts" in inspect(older).get_table_names()
+    older.dispose()
+
+
+def change_tokens(http, kind, **values):
+    mine = (AuthToken.user_id == http.get("/api/me").json()["id"]) & (AuthToken.kind == kind)
+    with SessionLocal() as db:
+        assert db.execute(update(AuthToken).where(mine).values(**values)).rowcount
+        db.commit()
 
 
 def test_a_flood_of_chat_messages_is_slowed_down(person, monkeypatch):
@@ -105,10 +128,7 @@ def test_a_flood_of_chat_messages_is_slowed_down(person, monkeypatch):
     assert [who.http.post("/api/chat", json=body).status_code for _ in range(3)] == [200, 200, 429]
     assert "Your cart is safe" in who.http.post("/api/chat", json=body).json()["error"]["message"]
     assert person().http.post("/api/chat", json=body).status_code == 200  # nobody else is slowed down
-    with SessionLocal() as db:
-        earlier = utcnow() - timedelta(minutes=6)
-        db.execute(update(AuthToken).where(AuthToken.kind == "agent").values(created_at=earlier))
-        db.commit()
+    change_tokens(who.http, "agent", created_at=utcnow() - timedelta(minutes=6))
     assert who.http.post("/api/chat", json=body).status_code == 200
 
 
@@ -127,9 +147,7 @@ def test_the_session_route_answers_visitors_without_an_error(member, base_url):
     member.post("/api/auth/login", json={k: member.account[k] for k in ("email", "password")})
     cookie = member.cookies["twiggy_session"]
     assert seen(cookie)
-    with SessionLocal() as db:
-        db.execute(update(AuthToken).where(AuthToken.kind == "session").values(expires_at=utcnow()))
-        db.commit()
+    change_tokens(member, "session", expires_at=utcnow())
     assert seen(cookie) is None
 
 
