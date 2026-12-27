@@ -4,7 +4,8 @@ What the model decides: which tools to call and how to talk.
 What this code decides, so that no prompt or menu text can change it:
   * only this code calls place_order, and only for a plain "yes" straight after the preview it answers;
   * allergies, diet and spending limits the user states are added to every relevant tool call;
-  * every cart change ends with a preview.
+  * every cart change ends with a preview;
+  * the user only ever sees prices that a tool returned.
 """
 
 import asyncio
@@ -50,6 +51,14 @@ STALE_CODES = {"CONFIRMATION_EXPIRED", "CART_CHANGED", "INVALID_CONFIRMATION"}
 
 class LLMUnavailable(Exception):
     pass
+
+
+class InventedPrice(Exception):
+    """The model quoted a price that no tool returned."""
+
+    def __init__(self, amount: int):
+        super().__init__(f"₹{amount}")
+        self.amount = amount
 
 
 @dataclass
@@ -253,6 +262,8 @@ def _summary(name: str, r: ToolResult) -> str:
     d = r.data
     if name == "search_restaurants":
         hidden = f", {d['hidden_unsafe']} unsafe hidden" if d["hidden_unsafe"] else ""
+        if not d["total_matches"]:
+            return f"No match{hidden}" + (", showing safe alternatives" if d["restaurants"] else "")
         kind = "matching dishes" if d["exact_match"] else "similar dishes, no exact match"
         return f"{d['total_matches']} {kind}{hidden}"
     if name == "get_menu":
@@ -266,6 +277,28 @@ def _summary(name: str, r: ToolResult) -> str:
     if name == "order_history":
         return f"{len(d['orders'])} past orders"
     return "Done"
+
+
+# --- Prices ----------------------------------------------------------------------------------------
+
+_AMOUNT = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:rupees|rupaye|rupaiye)\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<!\bRs)(?<!\brs)[.!?]\s|\n")
+_PRICE_KEYS = {"price", "unit_price", "line_total", "total", "budget"}
+
+
+def amounts(text: str) -> set[int]:
+    """Every rupee amount written in a text."""
+    return {int((a or b).replace(",", "")) for a, b in _AMOUNT.findall(text)}
+
+
+def prices_in(value) -> set[int]:
+    """Every price in a tool result."""
+    if isinstance(value, dict):
+        found = {int(v) for k, v in value.items() if k in _PRICE_KEYS and isinstance(v, int | float)}
+        return found.union(*(prices_in(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(prices_in(v) for v in value))
+    return amounts(value) if isinstance(value, str) else set()
 
 
 # --- One chat turn ---------------------------------------------------------------------------------
@@ -289,6 +322,9 @@ class Turn:
         self.usage, self.reply = Usage(), ""
         self.previewed = self.preview_refused = self.cart_changed = self.order_seen = False
         self.seen_diets: dict[str, tuple[str, bool]] = {}
+        self.known_prices: set[int] = set()
+        self.totals: set[int] = set()
+        self._unsent = ""
 
     # Database work, run in a thread.
     def _load(self) -> str:
@@ -321,6 +357,32 @@ class Turn:
     def say(self, text: str) -> None:
         self.reply += text
         self.emit({"type": "text", "delta": text})
+
+    def draft(self, text: str) -> None:
+        """Text from the model. It is streamed sentence by sentence, each one checked first."""
+        self._unsent += text
+        while end := _SENTENCE_END.search(self._unsent):
+            sentence, self._unsent = self._unsent[: end.end()], self._unsent[end.end() :]
+            self._say_checked(sentence)
+
+    def flush(self) -> None:
+        rest, self._unsent = self._unsent, ""
+        if rest:
+            self._say_checked(rest)
+
+    def _say_checked(self, sentence: str) -> None:
+        for amount in amounts(sentence):
+            if not self._is_real_price(amount):
+                raise InventedPrice(amount)
+        self.say(sentence)
+
+    def _is_real_price(self, amount: int) -> bool:
+        """A price from a tool, a multiple of one, or how far the total is from the user's budget or limit."""
+        known = self.known_prices
+        if amount in known or any(p > 50 and amount % p == 0 and amount // p <= 50 for p in known):
+            return True
+        bounds = {self.profile["budget"], self.state["constraints"]["max_total"] or 0}
+        return any(abs(total - bound) == amount for total in self.totals for bound in bounds)
 
     async def run(self) -> None:
         token = await asyncio.to_thread(self._load)
@@ -420,7 +482,9 @@ class Turn:
         result = blocked or await _call(self.mcp, name, args)
         event = {"type": "tool_result", "id": call_id, "name": name, "ok": result.ok, "summary": _summary(name, result)}
         self.emit(event if result.ok else {**event, "error_code": result.code})
+        self.known_prices |= prices_in(result.data if result.ok else result.text)
         if result.ok:
+            self.totals.add(result.data.get("total") or 0)
             self._after(name, result.data)
         elif name == "preview_order":
             self.preview_refused = True
@@ -500,13 +564,39 @@ class Turn:
         cart = (await _call(self.mcp, "view_cart", {})).data
         declarations = await _load_declarations(self.mcp)
         self.history.append(types.Content(role="user", parts=[types.Part(text=self.message)]))
+        self.totals.add(cart["total"])
+        self.known_prices |= prices_in(cart) | {self.profile["budget"], get_settings().high_value_threshold}
+        self.known_prices |= {int(n) for n in re.findall(r"\d{1,6}", self.message)}
+        for part in (p for c in self.history for p in c.parts or []):
+            self.known_prices |= prices_in(part.function_response.response if part.function_response else part.text)
+        notes: list[str] = []
+        thrown_away = 0
         for round_no in range(MAX_ROUNDS):
             config = types.GenerateContentConfig(
-                system_instruction=build_system_prompt(self.profile, cart, self.state, []),
+                system_instruction=build_system_prompt(self.profile, cart, self.state, notes),
                 tools=[types.Tool(function_declarations=declarations)] if round_no < MAX_ROUNDS - 1 else None,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             )
-            content = await self._generate(config)
+            try:
+                self._unsent = ""
+                content = await self._generate(config)
+                self.flush()
+            except InventedPrice as invented:
+                log.warning("Draft thrown away: it quoted %s, which no tool returned", invented)
+                self._unsent = ""
+                thrown_away += 1
+                if thrown_away > 2:
+                    self.say("I don't want to guess at dishes or prices. Which cuisine should I look up for you?")
+                    self.history.append(types.Content(role="model", parts=[types.Part(text=self.reply)]))
+                    break
+                notes = [
+                    f"Your last draft quoted {invented}, which no tool returned, so the user did not see it. Use only "
+                    "dishes and prices from tool results. If you have none, call search_restaurants now."
+                ]
+                if self.reply.strip():
+                    notes.append(f'The user already sees this from you, continue without repeating it: "{self.reply}"')
+                continue
+            notes = []
             self.history.append(content)
             calls = [p.function_call for p in content.parts or [] if p.function_call]
             if not calls:
@@ -584,7 +674,7 @@ class Turn:
                             else []
                         ):
                             if part.text and not part.thought:
-                                self.say(part.text)
+                                self.draft(part.text)
                             parts.append(part)
                     self.usage.add(model, meta)
                     return types.Content(role="model", parts=_merge_text(parts) or [types.Part(text="")])

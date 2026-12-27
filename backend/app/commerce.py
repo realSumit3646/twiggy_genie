@@ -187,20 +187,24 @@ def search(
     words = _tokens(text)
 
     pool: list[_Candidate] = []
+    others: list[_Candidate] = []  # within the price and time asked for, but not the kind of food
     closed_names: set[str] = set()
     for d, r in rows:
-        if wanted_cuisine and wanted_cuisine not in " ".join(_tokens(r.cuisine)):
-            continue
         eta = d.prep_minutes + trips[r.id][1]
-        if (
-            (max_price is not None and d.price > max_price)
-            or (min_rating is not None and r.rating < min_rating)
-            or (min_spice is not None and d.spice_level < min_spice)
-            or (max_spice is not None and d.spice_level > max_spice)
-            or (max_eta_minutes is not None and eta > max_eta_minutes)
+        if (max_price is not None and d.price > max_price) or (
+            max_eta_minutes is not None and eta > max_eta_minutes
         ):
             continue
         score, by_name = _match(words, d, r)
+        if (
+            (wanted_cuisine and wanted_cuisine not in " ".join(_tokens(r.cuisine)))
+            or (min_rating is not None and r.rating < min_rating)
+            or (min_spice is not None and d.spice_level < min_spice)
+            or (max_spice is not None and d.spice_level > max_spice)
+        ):
+            if r.is_open:
+                others.append(_Candidate(d, r, eta, score, by_name))
+            continue
         if not r.is_open and not include_closed:
             if words and (score == len(words) or by_name):
                 closed_names.add(r.name)
@@ -231,9 +235,16 @@ def search(
             similar = {c.restaurant.name for c in pool if any(_has(w, set(_tokens(c.restaurant.name))) for w in words)}
             if similar:
                 notes.append(f"Open restaurants with a similar name: {', '.join(sorted(similar)[:4])}.")
+    total = len(safe)
     if not safe:
-        notes.append(f"No safe match. Cuisines available in {user.city}: {', '.join(cuisines)}. "
-                     "Try a broader search and offer an alternative.")
+        # Hand over real alternatives. Without them a model is tempted to make some up.
+        asked_for = {c.restaurant.cuisine for c in matches}
+        near = [c for c in pool + others if not violations(c.dish, rules)]
+        safe = [c for c in near if c.restaurant.cuisine in asked_for] or near
+        limit = min(limit, 4)
+        notes.append(f"No safe match. Cuisines available in {user.city}: {', '.join(cuisines)}.")
+        if safe:
+            notes.append("The dishes listed are other safe dishes. Offer them as alternatives, order none unasked.")
 
     order = {
         "price": lambda c: (c.dish.price, -c.dish.rating),
@@ -254,7 +265,7 @@ def search(
         if len(match.dishes) < DISHES_PER_RESTAURANT:
             match.dishes.append(_dish_out(user, c.restaurant, c.dish, rules))
     return s.SearchOut(
-        city=user.city, total_matches=len(safe), exact_match=exact, hidden_unsafe=hidden,
+        city=user.city, total_matches=total, exact_match=exact, hidden_unsafe=hidden,
         restaurants=list(grouped.values()), notes=notes,
     )
 

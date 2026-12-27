@@ -37,7 +37,7 @@ def genie(person, monkeypatch):
                 step = next(script)
                 for part in step.parts:
                     if part.text:
-                        self.say(part.text)
+                        self.draft(part.text)
                 return step
 
             monkeypatch.setattr(agent.Turn, "_generate", generate)
@@ -92,6 +92,21 @@ def test_model_cannot_place_an_order(genie):
     assert refused["error_code"] == "NOT_ALLOWED"
     assert "nothing has been ordered yet" in text(events)
     assert chat.orders() == []
+
+
+def test_invented_prices_are_never_shown(genie):
+    events = genie(allergens=["shellfish"])(
+        "prawn curry",
+        says("Sorry, that has shellfish. Try Mutton Sukka for ₹420 instead."),
+        calls("get_menu", restaurant_id="R001"),
+        says("Mysore Masala Dosa is ₹343, and two would be ₹686."),
+    )
+    assert text(events) == "Sorry, that has shellfish. \n\nMysore Masala Dosa is ₹343, and two would be ₹686."
+
+
+def test_genie_stops_guessing_when_the_model_keeps_inventing(genie):
+    events = genie()("surprise me", *[says("Mutton Sukka is ₹420.")] * 3)
+    assert "420" not in text(events) and "don't want to guess" in text(events)
 
 
 def test_forgotten_preview_is_added(genie):

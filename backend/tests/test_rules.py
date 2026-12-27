@@ -83,6 +83,22 @@ def test_search_is_honest_when_there_is_no_match(base_url):
         assert any("contains shellfish" in n for n in prawns.notes)
 
 
+@pytest.mark.parametrize(("profile", "filters"), [
+    ({"allergens": ["shellfish"], "city": "Chennai"}, {"query": "prawn curry"}),
+    ({"diet": "veg", "allergens": ["soy"], "city": "Pune"}, {"cuisine": "Chinese"}),
+    ({"diet": "veg", "allergens": ["tree_nut"], "city": "Mumbai"}, {"query": "dessert", "max_price": 150}),
+])
+def test_real_safe_alternatives_come_with_an_empty_search(base_url, profile, filters):
+    me = user(**profile)
+    with SessionLocal() as db:
+        found = commerce.search(db, me, **filters)
+    dishes = [DISHES[d.id] for r in found.restaurants for d in r.dishes]
+    assert found.total_matches == 0 and not found.exact_match and dishes
+    assert all(is_safe(d, me.diet, me.allergens) and d["price"] <= filters.get("max_price", 9999) for d in dishes)
+    if "query" in filters and me.city == "Chennai":  # stays close to what was asked: fish instead of prawns
+        assert {r.cuisine for r in found.restaurants} == {"Seafood"}
+
+
 def test_restaurant_names_do_not_count_as_food(base_url):
     with SessionLocal() as db:
         by_name = commerce.search(db, user(city="Chennai"), query="Biryani Hub 96")

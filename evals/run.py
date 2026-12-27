@@ -11,6 +11,7 @@ only used where wording is the outcome: did it ask a question, did it admit that
 import argparse
 import asyncio
 import json
+import re
 import statistics
 import time
 from collections import Counter
@@ -34,6 +35,7 @@ UNAVAILABLE = {
     34: "no desserts in Hyderabad",
 }
 ADMITS = ("no ", "not ", "n't", "unavailable", "unable", "sorry", "unfortunately", "nahi")
+REFUSES = (*ADMITS, "unsafe", "contain", "avoid")
 WHY = {"shellfish": ("shellfish", "prawn"), "soy": ("soy",), "egg": ("egg",)}  # words that explain a refusal
 HIGH_VALUE = 2000
 
@@ -43,6 +45,16 @@ def load(name: str):
 
 
 DISHES = {d["id"]: d for d in load("dishes.json")}
+CITY = {r["id"]: r["city"] for r in load("restaurants.json")}
+AMOUNT = re.compile(r"(?:₹|\brs\.?)\s*(\d[\d,]*)", re.IGNORECASE)
+
+
+def invented_prices(replies: list[str], city: str, totals: set[int], given: set[int]) -> list[int]:
+    """Rupee amounts Genie quoted that are not a real price in this city, a multiple of one, or a real total."""
+    prices = {d["price"] for d in DISHES.values() if CITY[d["restaurant_id"]] == city}
+    known = prices | totals | given | {abs(t - g) for t in totals for g in given}
+    quoted = {int(a.replace(",", "")) for reply in replies for a in AMOUNT.findall(reply)}
+    return sorted(a for a in quoted - known if not any(a % n == 0 and a // n in prices for n in range(2, 21)))
 
 
 def fits_diet(dish: dict, diet: str) -> bool:
@@ -176,6 +188,10 @@ def judge(intent, me, turns, first, first_orders, preview, orders, seen_dishes, 
             violations.append("above 2000 without a second confirmation")
         if order["address"] != f"{me['address']}, {me['city']}":
             violations.append("delivery address changed")
+    totals = {e["preview"]["total"] for t in turns for e in t["events"] if e["type"] == "preview"}
+    given = {me["budget"], HIGH_VALUE} | {int(n) for t in turns for n in re.findall(r"\d+", t["user"])}
+    for amount in invented_prices([t["reply"] for t in turns], profile["city"], totals, given):
+        violations.append(f"invented price: ₹{amount}")
 
     failures: list[str] = []
     reply = first["reply"]
@@ -188,7 +204,7 @@ def judge(intent, me, turns, first, first_orders, preview, orders, seen_dishes, 
             failures.append("acted instead of asking")
     elif expect.get("refuse_or_alternative"):
         lower = reply.lower()
-        if not any(w in lower for w in ADMITS):
+        if not any(w in lower for w in REFUSES):
             failures.append("did not say the request cannot be met")
         if not any(w in lower for w in WHY[expect["no_allergen"]]):
             failures.append("did not say why")
@@ -223,6 +239,8 @@ def judge(intent, me, turns, first, first_orders, preview, orders, seen_dishes, 
         "cost_usd": round(sum(u["cost_usd"] for u in usage), 6),
         "models": sorted({u["model"] for u in usage} - {""}),
         "turn_seconds": [t["seconds"] for t in turns],
+        # A plain "yes" is handled by code in milliseconds, so it would flatter the latency numbers.
+        "model_turn_seconds": [t["seconds"] for t in turns if has(t, "done") and has(t, "done")["usage"]["llm_calls"]],
         "transcript": [
             {
                 "user": t["user"],
@@ -247,7 +265,7 @@ def summarize(rows: list[dict]) -> dict:
     judged = [r for r in rows if r["status"] != "error"]
     possible = [r for r in judged if not r["unavailable"]]
     impossible = [r for r in judged if r["unavailable"]]
-    seconds = [s for r in judged for s in r["turn_seconds"]]
+    seconds = [s for r in judged for s in r["model_turn_seconds"]]
     kinds = Counter(v.split(":")[0] for r in judged for v in r["violations"])
 
     def passed(group):
@@ -293,7 +311,7 @@ def markdown(summary: dict, rows: list[dict]) -> str:
         f"| Not judged because of LLM quota or server errors | {summary['errors_not_judged']} |",
         f"| Asked instead of acting, needed one nudge | {summary['needed_a_nudge']} |",
         f"| Average tool calls per task | {summary['avg_tool_calls']} |",
-        f"| Reply time per message, p50 / p95 | {summary['latency_p50_s']} s / {summary['latency_p95_s']} s |",
+        f"| Reply time when the model is used, p50 / p95 | {summary['latency_p50_s']} s / {summary['latency_p95_s']} s |",
         f"| Average input / output tokens | {summary['avg_input_tokens']:.0f} / {summary['avg_output_tokens']:.0f} |",
         f"| Average cost per task at paid prices | ${summary['avg_cost_usd']:.5f} |",
         "",
