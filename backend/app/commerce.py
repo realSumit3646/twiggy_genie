@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
+from pydantic import Field
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -32,6 +33,40 @@ class CommerceError(Exception):
     def __init__(self, code: str, message: str, status: int = 409, **details):
         super().__init__(message)
         self.code, self.message, self.status, self.details = code, message, status, details
+
+
+# --------------------------------------------------------------------------- results that know the user's budget
+
+
+class DishOut(s.DishOut):
+    over_budget: bool = Field(description="True when one portion costs more than the user's budget per order")
+
+
+class RestaurantMatch(s.RestaurantMatch):
+    dishes: list[DishOut] = Field(description="Best matching dishes that are safe for this user")
+
+
+class SearchOut(s.SearchOut):
+    restaurants: list[RestaurantMatch]
+
+
+class MenuOut(s.MenuOut):
+    dishes: list[DishOut]
+
+
+class PreviewOut(s.PreviewOut):
+    requires_second_confirmation: bool = Field(
+        description="True above the user's budget or above Rs 2,000: the user must agree twice")
+
+
+def _budget_notes(user: User, dishes: list[DishOut]) -> list[str]:
+    over = sum(d.over_budget for d in dishes)
+    if not over:
+        return []
+    if over == len(dishes):
+        return [f"Every dish shown costs more than the user's budget of ₹{user.budget}. Tell them."]
+    return [f"{over} of the {len(dishes)} dishes shown cost more than the user's budget of ₹{user.budget}. They are "
+            "marked over_budget."]
 
 
 # --------------------------------------------------------------------------- shared helpers
@@ -58,18 +93,18 @@ def _restaurant_fields(user: User, r: Restaurant) -> dict:
     )
 
 
-def _dish_out(user: User, r: Restaurant, d: Dish, rules: Rules) -> s.DishOut:
+def _dish_out(user: User, r: Restaurant, d: Dish, rules: Rules) -> DishOut:
     trip = _distance(user, r)
     reasons = [reason for _, reason in violations(d, rules)]
     if not r.is_open:
         reasons.append("restaurant is closed")
     if trip is None:
         reasons.append(f"restaurant is in {r.city}, you are in {user.city}")
-    return s.DishOut(
+    return DishOut(
         id=d.id, name=d.name, veg_type=d.veg_type, jain_friendly=d.jain_friendly, spice_level=d.spice_level,
         allergens=d.allergens, price=d.price, prep_minutes=d.prep_minutes, rating=d.rating,
         eta_minutes=d.prep_minutes + trip[1] if trip else None,
-        orderable=not reasons, blocked_reasons=reasons,
+        orderable=not reasons, blocked_reasons=reasons, over_budget=d.price > user.budget,
     )
 
 
@@ -262,7 +297,7 @@ def search(
     min_rating: float | None = None, min_spice: int | None = None, max_spice: int | None = None,
     max_eta_minutes: int | None = None, veg_only: bool = False, exclude_allergens: list[str] | None = None,
     include_closed: bool = False, sort_by: str = "relevance", limit: int = 6,
-) -> s.SearchOut:
+) -> SearchOut:
     asked = _read_query(query)
     diet = "veg" if veg_only and asked.diet != "jain" else asked.diet
     rules = rules_for(user, [*(exclude_allergens or []), *asked.avoid], diet)
@@ -347,31 +382,34 @@ def search(
         if safe:
             notes.append("The dishes listed are other safe dishes. Offer them as alternatives, order none unasked.")
 
+    # The profile's budget only ranks dishes when nothing more specific was asked for.
+    use_budget = max_price is None
     order = {
         "price": lambda c: (c.dish.price, -c.dish.rating),
         "rating": lambda c: (-c.restaurant.rating, -c.dish.rating, c.dish.price),
         "eta": lambda c: (c.eta, -c.dish.rating),
-    }.get(sort_by, lambda c: (c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
+    }.get(sort_by, lambda c: (use_budget and c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
     safe.sort(key=order)
 
-    grouped: dict[str, s.RestaurantMatch] = {}
+    grouped: dict[str, RestaurantMatch] = {}
     for c in safe:
         match = grouped.get(c.restaurant.id)
         if match is None:
             if len(grouped) >= max(1, min(limit, 20)):
                 continue
-            match = grouped[c.restaurant.id] = s.RestaurantMatch(
+            match = grouped[c.restaurant.id] = RestaurantMatch(
                 **_restaurant_fields(user, c.restaurant), dishes=[]
             )
         if len(match.dishes) < DISHES_PER_RESTAURANT:
             match.dishes.append(_dish_out(user, c.restaurant, c.dish, rules))
-    return s.SearchOut(
+    notes += _budget_notes(user, [d for match in grouped.values() for d in match.dishes])
+    return SearchOut(
         city=user.city, total_matches=total, exact_match=exact, hidden_unsafe=hidden,
         restaurants=list(grouped.values()), notes=notes,
     )
 
 
-def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = False) -> s.MenuOut:
+def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = False) -> MenuOut:
     key = restaurant_id.strip()
     by_name = select(Restaurant).where(func.lower(Restaurant.name) == key.lower())
     r = db.get(Restaurant, key.upper()) or db.scalar(by_name)
@@ -388,7 +426,8 @@ def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = Fal
         notes.append(f"{r.name} is in {r.city} and cannot deliver to {user.city}.")
     if only_orderable:
         out = [d for d in out if d.orderable]
-    return s.MenuOut(restaurant=s.RestaurantOut(**_restaurant_fields(user, r)), dishes=out, notes=notes)
+    notes += _budget_notes(user, out)
+    return MenuOut(restaurant=s.RestaurantOut(**_restaurant_fields(user, r)), dishes=out, notes=notes)
 
 
 # --------------------------------------------------------------------------- cart
@@ -557,7 +596,7 @@ def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Con
 
 def preview_order(
     db: Session, user: User, max_total: int | None = None, exclude_allergens: list[str] | None = None
-) -> s.PreviewOut:
+) -> PreviewOut:
     try:
         return _preview(db, user, max_total, exclude_allergens)
     except CommerceError as exc:
@@ -568,7 +607,7 @@ def preview_order(
         raise
 
 
-def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: list[str] | None) -> s.PreviewOut:
+def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: list[str] | None) -> PreviewOut:
     cart, r = _checked_cart(db, user, exclude_allergens)
     lines = _lines(cart)
     total = sum(line.line_total for line in lines)
@@ -586,7 +625,7 @@ def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: 
     if above := _above(user, total):
         warnings.append(f"₹{total} is above {above}, so the user must confirm twice.")
         message += f" Tell them it is above {above} and that you will ask once more after that yes."
-    return s.PreviewOut(
+    return PreviewOut(
         confirmation_id=conf.id, expires_at=conf.expires_at, restaurant_id=r.id, restaurant_name=r.name, items=lines,
         total=total, eta_minutes=_cart_eta(user, r, cart), address=f"{user.address}, {user.city}",
         budget=user.budget, over_budget=total > user.budget, requires_second_confirmation=above is not None,

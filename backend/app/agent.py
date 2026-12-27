@@ -242,6 +242,8 @@ def _slim(name: str, data: dict) -> dict:
         out = {k: d[k] for k in ("id", "name", "price", "spice_level", "rating", "eta_minutes", "veg_type")}
         if d["allergens"]:
             out["allergens"] = d["allergens"]
+        if d["over_budget"]:
+            out["over_budget"] = True
         if not d["orderable"]:
             out["not_orderable"] = d["blocked_reasons"]
         return out
@@ -289,15 +291,14 @@ def _summary(name: str, r: ToolResult) -> str:
     return "Done"
 
 
-def _cards(found: dict, budget: int) -> list[dict]:
+def _cards(found: dict) -> list[dict]:
     """The first dishes of a search, for the web chat. Fields are named one by one, so no other text gets out."""
     shown = [(r, d) for r in found["restaurants"] for d in r["dishes"]][:MAX_CARDS]
     return [
         {
             "dish_id": d["id"],
             "restaurant_name": r["name"],
-            **{k: d[k] for k in ("name", "price", "rating", "eta_minutes", "veg_type", "spice_level")},
-            "over_budget": d["price"] > budget,
+            **{k: d[k] for k in ("name", "price", "rating", "eta_minutes", "veg_type", "spice_level", "over_budget")},
         }
         for r, d in shown
     ]
@@ -561,7 +562,7 @@ class Turn:
         result = blocked or await _call(self.mcp, name, args)
         event = {"type": "tool_result", "id": call_id, "name": name, "ok": result.ok, "summary": _summary(name, result)}
         if result.ok and name == "search_restaurants":
-            event["dishes"] = _cards(result.data, self.profile["budget"])
+            event["dishes"] = _cards(result.data)
         self.emit(event if result.ok else {**event, "error_code": result.code})
         self.known_prices |= prices_in(result.data if result.ok else result.text)
         if result.ok:

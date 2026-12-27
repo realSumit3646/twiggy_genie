@@ -307,6 +307,34 @@ def test_a_budget_lowered_after_the_preview_counts(person):
     assert "SECOND_CONFIRMATION_REQUIRED" in me.refused("place_order", confirmation_id=preview["confirmation_id"])
 
 
+def test_search_and_menu_mark_dishes_above_the_budget(person):
+    me = person(budget=200)
+    dosas = me.ok("search_restaurants", query="dosa")  # none costs 200 or less
+    shown = [d for r in dosas["restaurants"] for d in r["dishes"]]
+    assert shown and all(d["over_budget"] for d in shown)
+    assert "Every dish shown costs more than the user's budget of ₹200. Tell them." in dosas["notes"]
+    by_rating = me.ok("search_restaurants", sort_by="rating")
+    shown = [d for r in by_rating["restaurants"] for d in r["dishes"]]
+    over = sum(d["over_budget"] for d in shown)
+    assert 0 < over < len(shown) and all(d["over_budget"] == (d["price"] > 200) for d in shown)
+    assert any(note.startswith(f"{over} of the {len(shown)} dishes shown cost more") for note in by_rating["notes"])
+    menu = me.ok("get_menu", restaurant_id="R001")
+    assert all(d["over_budget"] == (d["price"] > 200) for d in menu["dishes"])
+    assert any("budget of ₹200" in note for note in menu["notes"])
+
+
+def test_search_puts_dishes_within_the_budget_first(person):
+    def over(me, **args):
+        return [r["dishes"][0]["over_budget"] for r in me.ok("search_restaurants", limit=20, **args)["restaurants"]]
+
+    me = person(budget=200)
+    assert over(me) == sorted(over(me)) and not over(me)[0]
+    # With a price from the caller, the ranking is the same whatever the profile's budget is.
+    ids = [[r["id"] for r in who.ok("search_restaurants", max_price=400)["restaurants"]]
+           for who in (me, person(budget=5000))]
+    assert ids[0] == ids[1]
+
+
 def test_spending_limit_is_enforced(person):
     me = person()
     me.ok("add_to_cart", dish_id="D0001")
