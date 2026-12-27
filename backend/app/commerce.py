@@ -539,6 +539,14 @@ def _checked_cart(db: Session, user: User, extra_allergens: list[str] | None = N
     return cart, r
 
 
+def _above(user: User, total: int) -> str | None:
+    """What a total is above when the user has to agree to it twice: their own budget, Rs 2,000 or both."""
+    threshold = get_settings().high_value_threshold
+    passed = [f"the user's budget of ₹{user.budget}"] if total > user.budget else []
+    passed += [f"₹{threshold:,}"] if total > threshold else []
+    return " and ".join(passed) or None
+
+
 def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Confirmation:
     prefix = "cnf_" if stage == 1 else "cnf2_"
     return Confirmation(
@@ -561,7 +569,6 @@ def preview_order(
 
 
 def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: list[str] | None) -> s.PreviewOut:
-    cfg = get_settings()
     cart, r = _checked_cart(db, user, exclude_allergens)
     lines = _lines(cart)
     total = sum(line.line_total for line in lines)
@@ -574,22 +581,20 @@ def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: 
     db.add(conf)
     db.commit()
 
-    high = total > cfg.high_value_threshold
+    message = "Not ordered yet. Show this to the user and call place_order only after they clearly say yes."
     warnings = _allergen_notes(rules_for(user, exclude_allergens))
-    if total > user.budget:
-        warnings.append(f"₹{total} is above the usual budget of ₹{user.budget}.")
-    if high:
-        warnings.append(f"₹{total} is above ₹{cfg.high_value_threshold:,}, so the user must confirm twice.")
+    if above := _above(user, total):
+        warnings.append(f"₹{total} is above {above}, so the user must confirm twice.")
+        message += f" Tell them it is above {above} and that you will ask once more after that yes."
     return s.PreviewOut(
         confirmation_id=conf.id, expires_at=conf.expires_at, restaurant_id=r.id, restaurant_name=r.name, items=lines,
         total=total, eta_minutes=_cart_eta(user, r, cart), address=f"{user.address}, {user.city}",
-        budget=user.budget, over_budget=total > user.budget, requires_second_confirmation=high, warnings=warnings,
-        message="Not ordered yet. Show this to the user and call place_order only after they clearly say yes.",
+        budget=user.budget, over_budget=total > user.budget, requires_second_confirmation=above is not None,
+        warnings=warnings, message=message,
     )
 
 
 def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
-    cfg = get_settings()
     conf = db.scalar(
         select(Confirmation)
         .where(Confirmation.id == (confirmation_id or "").strip(), Confirmation.user_id == user.id)
@@ -611,7 +616,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
         raise CommerceError(
             "CART_CHANGED", "No order was placed: the cart or address changed after the preview. Preview it again.")
 
-    if conf.stage == 1 and conf.total > cfg.high_value_threshold:
+    if conf.stage == 1 and (above := _above(user, conf.total)):
         # Asking twice is enforced here: the first id can only ever be exchanged for a second one.
         second = db.get(Confirmation, conf.next_id) if conf.next_id else None
         if second is None or second.expires_at <= utcnow():
@@ -621,7 +626,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
         db.commit()
         raise CommerceError(
             "SECOND_CONFIRMATION_REQUIRED",
-            f"No order was placed yet: ₹{conf.total} is above ₹{cfg.high_value_threshold:,}. Ask the user again "
+            f"No order was placed yet: ₹{conf.total} is above {above}. Ask the user again "
             f"whether they really want to spend ₹{conf.total}. Only if they say yes, call place_order with "
             f"confirmation_id {second.id}", confirmation_id=second.id, total=conf.total,
         )

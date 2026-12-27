@@ -304,6 +304,24 @@ def test_above_2000_needs_two_yeses(genie):
     assert of(chat("yes"), "order")[0]["order"]["total"] == 3430
 
 
+@pytest.mark.parametrize("message,first,second", [
+    ("a dosa", "It is above your budget of ₹300, so I will ask you once more", "above your budget of ₹300, so I need"),
+    ("ek dosa chahiye", "Yeh aapke ₹300 ke budget se zyada hai", "aapke ₹300 ke budget se zyada. Abhi order nahi"),
+])
+def test_above_the_budget_needs_two_yeses_and_says_so_first(genie, message, first, second):
+    chat = genie(budget=300)
+    assert first in text(chat(message, calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes or haan.")))
+    asked = chat("yes")
+    assert second in of(asked, "second_confirmation")[0]["message"] and chat.orders() == []
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+
+
+def test_one_yes_is_enough_within_the_budget(genie):
+    chat = genie(budget=343)
+    assert "once more" not in text(chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes.")))
+    assert of(chat("yes"), "order")
+
+
 def test_old_tool_results_are_trimmed_on_turn_boundaries():
     history = []
     for n in range(6):

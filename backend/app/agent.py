@@ -129,6 +129,8 @@ Ordering
 up in one or two sentences (dish, restaurant, total, delivery time) and ask the user to reply "yes".
 - You cannot place orders. Twiggy places the order itself when the user says yes to a preview. Never say an order is \
 placed, confirmed or on its way unless a tool result in this conversation shows it.
+- If the preview has requires_second_confirmation, say why (above their budget, or above Rs 2,000) and that you will \
+ask once more after their yes.
 - Pass max_total only if the user gave a spending limit.
 
 Honesty and safety
@@ -158,7 +160,7 @@ def build_system_prompt(profile: dict, cart: dict, state: dict, notes: list[str]
         f"Time: {now:%A %H:%M} IST, {_meal(now.hour)} time.",
         f"User: {profile['name'] or 'guest'}, in {profile['city']}. Diet: {profile['diet']}.",
         f"Allergies: {', '.join(profile['allergens']) or 'none'}.",
-        f"Usual budget: Rs {profile['budget']} (a guide, not a limit).",
+        f"Budget per order: Rs {profile['budget']}. They may go above it, but Twiggy then asks for a second yes.",
     ]
     if limits["allergens"]:
         lines.append(f"Also avoid, as the user said in this chat: {', '.join(limits['allergens'])}.")
@@ -343,6 +345,11 @@ _SAYS_CANCELLED = re.compile(
 _ASKS_TO_GO_OVER = re.compile(
     r"\b(?:ok|okay|fine|alright|all right|go(?:ing)? (?:over|above|ahead)|raise|increase|exceed|anyway|proceed|"
     r"continue|chalega|theek|thik)\b[^?.!\n]*\?",
+    re.IGNORECASE,
+)
+_SAYS_IT_WILL_ASK_AGAIN = re.compile(
+    r"\b(?:ask|check|confirm)\b[^.!?\n]{0,40}\b(?:again|once more|twice)\b"
+    r"|\b(?:ek baar aur|dobara) (?:confirm|poochh?)",
     re.IGNORECASE,
 )
 
@@ -586,6 +593,14 @@ class Turn:
         self.state["pending"] = {"id": confirmation_id, "total": total, "turn": self.state["turn"], "event": event}
         self.emit(event)
 
+    def _above(self, total: int) -> str:
+        """What a total is above when it needs a second yes, in the user's language."""
+        budget, high = self.profile["budget"], get_settings().high_value_threshold
+        hinglish = self.state["hinglish"]
+        passed = [f"aapke ₹{budget} ke budget" if hinglish else f"your budget of ₹{budget}"] if total > budget else []
+        passed += [f"₹{high:,}"] if total > high else []
+        return (" aur " if hinglish else " and ").join(passed)
+
     # Placing an order: no model involved.
     async def _place(self, pending: dict) -> None:
         hinglish = self.state["hinglish"]
@@ -604,11 +619,12 @@ class Turn:
                 f"You can cancel until the kitchen starts cooking."
             )
         elif result.code == "SECOND_CONFIRMATION_REQUIRED" and (second := re.search(r"cnf2_[\w-]+", result.text)):
+            above = self._above(pending["total"])
             text = (
-                f"Yeh order ₹{pending['total']} ka hai, ₹2,000 se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
+                f"Yeh order ₹{pending['total']} ka hai, {above} se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
                 f'ek baar aur "haan" boliye.'
                 if hinglish
-                else f"This order comes to ₹{pending['total']}, which is above ₹2,000, so I need to check again. "
+                else f"This order comes to ₹{pending['total']}, which is above {above}, so I need to check again. "
                 f'Nothing has been ordered yet. Reply "yes" again to place it.'
             )
             event = {"type": "second_confirmation", "confirmation_id": second.group(0), "total": pending["total"]}
@@ -750,6 +766,15 @@ class Turn:
             extra = 'Order karne ke liye "haan" boliye.' if hinglish else 'Reply "yes" to place this order.'
         elif not self.reply.strip():
             extra = "Sorry, I lost my way there. What would you like to eat?"
+        if self.previewed and (above := self._above(self.preview["total"])):
+            # The user should know before the first yes that it will not be the last one.
+            if not _SAYS_IT_WILL_ASK_AGAIN.search(self.reply):
+                extra += (
+                    f" Yeh {above} se zyada hai, isliye main ek baar aur confirm karne ko kahunga."
+                    if self.state["hinglish"]
+                    else f" It is above {above}, so I will ask you once more before ordering."
+                )
+                extra = extra.strip()
         claimed = re.search(r"\border (?:has been |is |was |is now )?(?:placed|confirmed)\b", self.reply, re.IGNORECASE)
         if claimed and not self.order_seen:
             extra = "To be clear, nothing has been ordered yet. " + extra
