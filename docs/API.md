@@ -79,5 +79,8 @@ Friends add dishes to the host's cart from a link. They need no account, and onl
 | `done` | `usage: {model, input_tokens, output_tokens, llm_calls, tool_calls, cost_usd, latency_ms}` |
 | `error` | `message, code` (`LLM_UNAVAILABLE` or `INTERNAL`), `detail` |
 
+`GET /api/chat/{conversation_id}/speech` returns Genie's last reply as raw sound (16-bit PCM, 24 kHz, mono) while it is
+generated, or 503 when no speech model can start in time. The web app then uses the browser's voice.
+
 `GET /api/chat/latest` returns `{conversation_id, messages: [{role: "user"|"assistant", text}], waiting}` (id null if
 none). `waiting` is the `preview` or `second_confirmation` event that a "yes" would still answer, or null.

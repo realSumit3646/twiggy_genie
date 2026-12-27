@@ -23,6 +23,7 @@ The main idea: **a model may suggest, only code may decide.** Every route to an 
 | `commerce.py` | Search, carts, confirmations, orders, the status simulator |
 | `mcp_server.py` | The tools, their schemas and bearer tokens. No rules of its own |
 | `agent.py`, `intent.py` | Genie: the model loop, and reading "yes", limits and allergies from the user's words |
+| `speech.py` | Genie's voice. A separate request, so the chat never waits for it |
 | `group.py` | Group orders: a link that lets friends add dishes to one cart |
 | `security.py`, `routers/` | Passwords, sessions, tokens, REST routes |
 

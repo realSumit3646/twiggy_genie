@@ -151,7 +151,9 @@ no tool had done so. A draft that claims a change no tool made is now withdrawn 
 - **Group orders:** press **Order with friends** in the cart and share the link. Friends add dishes from that restaurant
   without an account. Your diet and allergies apply to what they add, and only you can place the order.
 - **Hinglish and Hindi:** Genie replies the way the user writes. "Haan" confirms an order, "nahi" stops it.
-- **Voice:** speak an order and have replies read aloud, in browsers that support it.
+- **Voice, hands-free:** press the microphone and speak. Genie answers aloud with an Indian accent, then listens for your
+  "yes". The text is on screen first, so the chat never waits for the voice. If the speech model's free daily limit is
+  used up, the browser's own voice takes over.
 - **Time of day:** suggestions and starter prompts fit breakfast, lunch, snacks or dinner.
 - **Your usual:** Genie remembers what you order most.
 

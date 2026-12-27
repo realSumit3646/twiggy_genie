@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     # Tried in order: the next model is used when one is rate limited or overloaded.
     gemini_models: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+    speech_models: str = (
+        "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview")
+    speech_voice: str = "Sulafat"
     public_url: str = "http://localhost:8000"
 
     eval_tokens_enabled: bool = True
@@ -41,6 +44,10 @@ class Settings(BaseSettings):
     @property
     def model_list(self) -> list[str]:
         return [m.strip() for m in self.gemini_models.split(",") if m.strip()]
+
+    @property
+    def speech_model_list(self) -> list[str]:
+        return [m.strip() for m in self.speech_models.split(",") if m.strip()]
 
 
 @lru_cache

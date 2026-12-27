@@ -23,7 +23,7 @@ type Reply = Extract<Item, { kind: 'reply' }>
 interface Handlers {
   onCart: (cart: Cart) => void
   onOrder: (order: Order) => void
-  onReply: (text: string) => void
+  onReply: (text: string, conversationId?: string) => void
 }
 
 let nextId = 1
@@ -133,7 +133,7 @@ export function useChat(handlers: Handlers) {
       if (!current.error && !current.parts.length && !current.card) {
         commit({ ...current, error: 'Genie did not reply. Please try again.', retry: message })
       }
-      latest.current.onReply(replyText(current))
+      latest.current.onReply(replyText(current), conversation.current)
     } catch (err) {
       const stopped = controller.signal.aborted
       const reason = err instanceof ApiError ? err.message : 'The reply was cut off. Please try again.'

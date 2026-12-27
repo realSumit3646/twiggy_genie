@@ -9,7 +9,7 @@ import { ProfileDialog } from './components/ProfileDialog'
 import { dietLabel, isFinished, statusLine, words } from './format'
 import { useChat } from './useChat'
 import { useGroup } from './useGroup'
-import { canSpeak, speak, stopSpeaking, type VoiceLang } from './voice'
+import { allowSound, canSpeak, speak, stopSpeaking, type VoiceLang } from './voice'
 
 export default function App() {
   const [meta, setMeta] = useState<Meta | null>(null)
@@ -60,7 +60,10 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
   const [tab, setTab] = useState<'chat' | 'cart'>('chat')
   const [dialog, setDialog] = useState<'profile' | 'connect' | null>(null)
   const [lang, setLang] = useState<VoiceLang>('en-IN')
-  const [aloud, setAloud] = useState(false)
+  // Speaking to Genie turns its voice on, unless the user has switched it off.
+  const [aloud, setAloud] = useState<boolean | null>(null)
+  const byVoice = useRef(false)
+  const listenAgain = useRef(() => {})
   const lastStatus = useRef<Record<string, OrderStatus>>({})
 
   const loadOrders = useCallback(async () => {
@@ -85,7 +88,12 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
       setActive(order)
       void refresh()
     },
-    onReply: (text) => { if (aloud) speak(text, lang) },
+    onReply: async (text, conversationId) => {
+      if (!aloud) return
+      const heard = await speak(text, lang, conversationId)
+      // Hands-free: after a spoken question or preview, listen for the answer.
+      if (heard && byVoice.current && /\?|\byes\b|haan|हाँ|हां/i.test(text)) listenAgain.current()
+    },
   })
   const { load, postStatus, cartChanged } = chat
   const sharing = useGroup({
@@ -143,18 +151,21 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
           <Icon name="edit" size={16} className="text-mute" />
         </button>
         {canSpeak && (
-          <button type="button" className="btn-icon" aria-pressed={aloud} onClick={() => { if (aloud) stopSpeaking(); setAloud(!aloud) }} aria-label="Read replies aloud" title={aloud ? 'Reading replies aloud' : 'Read replies aloud'}>
+          <button type="button" className="btn-icon" aria-pressed={Boolean(aloud)} onClick={() => { if (aloud) stopSpeaking(); else allowSound(); setAloud(!aloud) }} aria-label="Read replies aloud" title={aloud ? 'Reading replies aloud' : 'Read replies aloud'}>
             <Icon name={aloud ? 'sound' : 'mute'} className={aloud ? 'text-leaf' : ''} />
           </button>
         )}
         <button type="button" className="btn-icon sm:w-auto sm:gap-2 sm:px-3 sm:font-semibold" onClick={() => setDialog('connect')} aria-label="Connect your assistant"><Icon name="plug" /><span className="max-lg:hidden">Connect your assistant</span></button>
-        <button type="button" className="btn-icon sm:w-auto sm:gap-2 sm:px-3 sm:font-semibold" onClick={() => { chat.reset(); setTab('chat') }} aria-label="New chat"><Icon name="chat" /><span className="max-lg:hidden">New chat</span></button>
+        <button type="button" className="btn-icon sm:w-auto sm:gap-2 sm:px-3 sm:font-semibold" onClick={() => { stopSpeaking(); chat.reset(); setTab('chat') }} aria-label="New chat"><Icon name="chat" /><span className="max-lg:hidden">New chat</span></button>
         <button type="button" className="btn-icon" aria-label="Log out" title="Log out" onClick={() => act(async () => { chat.stop(); await api('/api/auth/logout', 'POST'); onUser(null) })}><Icon name="exit" /></button>
       </header>
 
       <div className="flex min-h-0 flex-1">
         <main className={`min-w-0 flex-1 ${tab === 'chat' ? '' : 'max-lg:hidden'}`}>
-          <Chat chat={chat} user={user} usual={history?.usual ?? null} loading={loadingChat} lang={lang} onLang={setLang} />
+          <Chat
+            chat={chat} user={user} usual={history?.usual ?? null} loading={loadingChat} lang={lang} onLang={setLang}
+            onVoice={(spoken) => { byVoice.current = spoken; if (spoken) setAloud((now) => now ?? true) }} listenAgain={listenAgain}
+          />
         </main>
         <aside aria-label="Cart and orders" className={`w-full overflow-y-auto bg-sunk lg:w-[23.5rem] lg:shrink-0 lg:border-l lg:border-line ${tab === 'cart' ? '' : 'max-lg:hidden'}`}>
           <OrderPanel

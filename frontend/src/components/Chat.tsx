@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { OrderHistory, User } from '../api'
 import type { Item, useChat } from '../useChat'
-import { canListen, stopSpeaking, useListen, type VoiceLang } from '../voice'
+import { allowSound, canListen, stopSpeaking, useListen, type VoiceLang } from '../voice'
 import { OrderCard, PreviewCard, SecondCard } from './Cards'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
@@ -48,17 +48,22 @@ function Reply({ item, chat, onEdit }: { item: Extract<Item, { kind: 'reply' }>;
   )
 }
 
-interface Props { chat: ChatApi; user: User; usual: OrderHistory['usual']; loading: boolean; lang: VoiceLang; onLang: (l: VoiceLang) => void }
+interface Props {
+  chat: ChatApi; user: User; usual: OrderHistory['usual']; loading: boolean; lang: VoiceLang; onLang: (l: VoiceLang) => void
+  onVoice: (spoken: boolean) => void // whether the message being sent came from the microphone
+  listenAgain: { current: () => void }
+}
 
-export function Chat({ chat, user, usual, loading, lang, onLang }: Props) {
+export function Chat({ chat, user, usual, loading, lang, onLang, onVoice, listenAgain }: Props) {
   const [text, setText] = useState('')
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const last = useRef({ top: 0, height: 0 })
-  const send = (message: string) => { if (chat.busy || !message.trim()) return; stopSpeaking(); follow.current = true; setText(''); void chat.send(message) }
-  const voice = useListen(lang, setText, send)
+  const send = (message: string, spoken = false) => { if (chat.busy || !message.trim()) return; stopSpeaking(); onVoice(spoken); follow.current = true; setText(''); void chat.send(message) }
+  const voice = useListen(lang, setText, (heard) => send(heard, true))
+  listenAgain.current = () => { if (!voice.listening && !chat.busy && !input.current?.value) voice.toggle(true) }
 
   // Keep the newest message in view as content or the window changes size, unless the user scrolled up to read.
   useEffect(() => {
@@ -135,7 +140,7 @@ export function Chat({ chat, user, usual, loading, lang, onLang }: Props) {
                 <button type="button" className="min-h-10 rounded-lg px-2 text-sm font-semibold text-mute hover:bg-sunk hover:text-ink" onClick={() => onLang(lang === 'en-IN' ? 'hi-IN' : 'en-IN')} aria-label={`Voice language: ${lang === 'en-IN' ? 'English' : 'Hindi'}. Switch language`}>
                   {lang === 'en-IN' ? 'EN' : 'हिं'}
                 </button>
-                <button type="button" className={`btn-icon ${voice.listening ? 'pulse bg-chilli-soft text-chilli' : ''}`} aria-pressed={voice.listening} disabled={chat.busy} onClick={voice.toggle} aria-label={voice.listening ? 'Stop listening' : 'Speak your order'}>
+                <button type="button" className={`btn-icon ${voice.listening ? 'pulse bg-chilli-soft text-chilli' : ''}`} aria-pressed={voice.listening} disabled={chat.busy} onClick={() => { allowSound(); voice.toggle() }} aria-label={voice.listening ? 'Stop listening' : 'Speak your order'}>
                   <Icon name="mic" />
                 </button>
               </>
