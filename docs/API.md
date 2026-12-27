@@ -69,6 +69,7 @@ Friends add dishes to the host's cart from a link. They need no account, and onl
 |---|---|
 | `conversation` | `id` |
 | `text` | `delta` |
+| `retract` | none. Drop the text received since the last tool step: it failed a check, and a new version follows |
 | `tool_call` | `id, name, args` |
 | `tool_result` | `id, name, ok, summary, error_code?` |
 | `cart` | `cart` (`CartOut`) after any cart change |

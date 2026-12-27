@@ -91,6 +91,7 @@ export interface Usage {
 export type ChatEvent =
   | { type: 'conversation'; id: string }
   | { type: 'text'; delta: string }
+  | { type: 'retract' }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; id: string; name: string; ok: boolean; summary: string; error_code?: string | null }
   | { type: 'cart'; cart: Cart }

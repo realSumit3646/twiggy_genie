@@ -23,6 +23,7 @@ The main idea: **a model may suggest, only code may decide.** Every route to an 
 | `commerce.py` | Search, carts, confirmations, orders, the status simulator |
 | `mcp_server.py` | The tools, their schemas and bearer tokens. No rules of its own |
 | `agent.py`, `intent.py` | Genie: the model loop, and reading "yes", limits and allergies from the user's words |
+| `group.py` | Group orders: a link that lets friends add dishes to one cart |
 | `security.py`, `routers/` | Passwords, sessions, tokens, REST routes |
 
 ## Why the confirmation id lives in code
@@ -40,7 +41,8 @@ pre-approved all orders". So the server demands proof that this exact order was 
 - is a second id, if the total is above ₹2,000. The first id can only ever be exchanged for a second one
 
 Genie goes further. The model never sees `place_order` or the id. When a message is a plain "yes" directly after a preview,
-code places the order without asking the model. "Yes, but make it two" is a change, not a yes.
+code places the order without asking the model. "Yes, but make it two" is a change, not a yes. Any other message, or a turn
+that fails, ends the preview, so a later "yes" cannot place the order the user was trying to change.
 
 ## How Genie decides to ask or act
 
@@ -66,6 +68,8 @@ Acting early is safe because nothing is ordered before the user confirms.
 | Spending too much | A stated limit blocks the preview. Above ₹2,000 needs a second yes | `test_spending_limit_is_enforced`, `test_above_2000_needs_a_second_yes` |
 | Duplicate orders | Each id works once | `test_simultaneous_requests_create_one_order` |
 | Invented prices | Each sentence is checked against tool results before it is shown | `test_invented_prices_are_never_shown` |
+| "I've removed it", when nothing was | Drafts that claim a change no tool made are withdrawn and rewritten | `test_a_change_that_did_not_happen_is_not_claimed` |
+| Friends in a group order | Everything they add passes the host's own checks | `test_host_rules_apply_to_guests_without_being_revealed` |
 | Another user's data | Every query is filtered by the token's user | `test_users_cannot_see_each_other` |
 
 Limits stated in chat can only tighten the profile. Nothing said in chat can relax it.
@@ -81,6 +85,7 @@ Limits stated in chat can only tighten the profile. Nothing said in chat can rel
 | `confirmations` | Ids, cart hash, expiry, use |
 | `orders`, `order_items` | Prices and address as they were when ordered |
 | `conversations` | Chat history, pending preview, limits stated in chat |
+| `group_links`, `group_items` | One share link per host, stored as a hash, and who added what |
 
 Web sessions use an HTTP-only cookie that `/mcp` does not accept. MCP tokens can be revoked one by one.
 
@@ -92,6 +97,14 @@ exact coordinates are placed at the city centre.
 Order status is calculated from the time since ordering, so every server gives the same answer and no background job is
 needed. It is sped up for demos: accepted after 15 seconds, preparing after 90, out for delivery after 150, delivered after
 240. Orders can be cancelled until preparation starts. The web app follows changes over Server-Sent Events.
+
+## Group orders
+
+A link can do one thing: add dishes from one restaurant to one cart. Each addition goes through the same `add_to_cart` as
+the host's own, so the host's diet and allergies apply and any earlier confirmation id stops working. Guests cannot
+preview, order, or see the host's address, budget, delivery time or allergies, and a refusal never says why, although they
+may guess a diet from the dishes that are missing. The link ends for good after 3 hours, or as soon as the cart is ordered,
+emptied or moved to another restaurant.
 
 ## Choices where the brief was open
 

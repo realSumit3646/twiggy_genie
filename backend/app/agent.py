@@ -5,7 +5,7 @@ What this code decides, so that no prompt or menu text can change it:
   * only this code calls place_order, and only for a plain "yes" straight after the preview it answers;
   * allergies, diet and spending limits the user states are added to every relevant tool call;
   * every cart change ends with a preview;
-  * the user only ever sees prices that a tool returned.
+  * a draft that quotes a price no tool returned, or claims a change no tool made, is withdrawn and written again.
 """
 
 import asyncio
@@ -35,6 +35,7 @@ truststore.inject_into_ssl()  # use the operating system's certificates
 log = logging.getLogger("genie")
 
 MAX_ROUNDS = 8
+LLM_TIMEOUT_MS = 12_000  # a reply takes 1 to 5 seconds, so a silent call has hung and the other model gets a turn
 FULL_TURNS, TEXT_TURNS = 2, 10  # recent turns kept with tool results, older ones as text only
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -116,11 +117,13 @@ hungry") or when the message refers to something that does not exist ("make it t
 `query`; use the filters for spice, price and time, and leave `query` empty for requests like "jain food" or "spicy".
 - "for two" means quantity 2. "make it two" with a cart means set that dish's quantity to 2.
 - To swap a dish: look at the same restaurant's menu first. If something fits, set the old dish to 0 and add the new \
-one. Only if nothing there fits, suggest other restaurants.
+one. If nothing there fits, search again right away and offer dishes from other restaurants.
+- "Cheapest", "fastest" or "best rated": search again with sort_by, earlier results may not include it.
 - Past orders: use order_history for "my usual" or "same as last time".
 
 Ordering
 - One cart holds one restaurant. Use replace_cart only if the user wants to switch restaurants.
+- To remove a dish, call update_cart_item with quantity 0. Say the cart changed only after a tool changed it.
 - After every cart change the result already includes the order preview, so do not call preview_order yourself. Sum it \
 up in one or two sentences (dish, restaurant, total, delivery time) and ask the user to reply "yes".
 - You cannot place orders. Twiggy places the order itself when the user says yes to a preview. Never say an order is \
@@ -184,7 +187,10 @@ def build_system_prompt(profile: dict, cart: dict, state: dict, notes: list[str]
         "whatever was used earlier. If it is English, reply only in English."
     )
     if state.get("asked"):
-        lines.append("You already asked a question last turn. Do not ask another: choose sensibly and act.")
+        lines.append(
+            "You already asked a question last turn, so act on the answer instead of asking again. If they want to see "
+            "something else, search and show different dishes. Do not add the dish they passed over."
+        )
     return "\n".join([SYSTEM, "", "Right now", *lines, *notes])
 
 
@@ -285,6 +291,8 @@ def _summary(name: str, r: ToolResult) -> str:
 _AMOUNT = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:rupees|rupaye|rupaiye)\b", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"(?<!\bRs)(?<!\brs)[.!?]\s|\n")
 _PRICE_KEYS = {"price", "unit_price", "line_total", "total", "budget"}
+# The model sometimes opens a reply with a leaked token: a line like "data/notices/warnings", or a lone "_".
+_JUNK_START = re.compile(r"^\s*(?:(?:thought|\S*[/\\{}<>=_]\S*)\s*\n|[_*]+(?=[^\s_*][^_*]*$))")
 
 
 def amounts(text: str) -> set[int]:
@@ -300,6 +308,21 @@ def prices_in(value) -> set[int]:
     if isinstance(value, list):
         return set().union(*(prices_in(v) for v in value))
     return amounts(value) if isinstance(value, str) else set()
+
+
+# --- Claims ----------------------------------------------------------------------------------------
+
+_SAYS_CART_CHANGED = re.compile(
+    r"\bI(?:'ve| have)?(?: just| also| now)* (?:added|removed|cleared|emptied|swapped|replaced|updated|switched)\b"
+    r"|\bcart (?:has been|is now|was) (?:updated|cleared|emptied|changed)\b"
+    r"|\b(?:add|hata|remove|clear|change|update|swap|badal|khali) (?:kar )?(?:diya|diye|di)\b",
+    re.IGNORECASE,
+)
+_SAYS_CANCELLED = re.compile(
+    r"\bI(?:'ve| have)?(?: just| now)* cancell?ed\b|\b(?:has been|is now|was) cancell?ed\b"
+    r"|\bcancel (?:kar diya|ho gaya)\b",
+    re.IGNORECASE,
+)
 
 
 # --- One chat turn ---------------------------------------------------------------------------------
@@ -326,7 +349,9 @@ class Turn:
         self.seen_diets: dict[str, tuple[str, bool]] = {}
         self.known_prices: set[int] = set()
         self.totals: set[int] = set()
+        self.preview: dict = {}
         self._unsent = ""
+        self._round_start = 0  # where the current draft begins in the reply
 
     # Database work, run in a thread.
     def _load(self) -> str:
@@ -376,7 +401,26 @@ class Turn:
         for amount in amounts(sentence):
             if not self._is_real_price(amount):
                 raise InventedPrice(amount)
-        self.say(sentence)
+        if not self.reply[self._round_start :].strip():
+            sentence = _JUNK_START.sub("", sentence)
+        if sentence:
+            self.say(sentence)
+
+    def _withdraw_draft(self) -> None:
+        """Take back what the current draft already streamed. The user ends up seeing only the next one."""
+        self._unsent = ""
+        if len(self.reply) > self._round_start:
+            self.reply = self.reply[: self._round_start]
+            self.emit({"type": "retract"})
+
+    def _unbacked_claim(self, text: str) -> str | None:
+        """What a text says was done although no tool did it in this turn."""
+        text = text.replace("’", "'")
+        if not self.cart_changed and _SAYS_CART_CHANGED.search(text):
+            return "your cart has not changed"
+        if not self.order_seen and _SAYS_CANCELLED.search(text):
+            return "nothing has been cancelled"
+        return None
 
     def _is_real_price(self, amount: int) -> bool:
         """A price from a tool, a multiple of one, or how far the total is from the user's budget or limit."""
@@ -412,8 +456,9 @@ class Turn:
                 before = list(self.history)
                 try:
                     await self._converse()
-                except LLMUnavailable:
-                    # Keep what the user told us (allergies, limits) and any preview already on screen.
+                except Exception:
+                    # Keep what the user told us (allergies, limits), and count the turn, so that a later yes cannot
+                    # place the order they were trying to change.
                     self.history = before
                     await asyncio.to_thread(self._save)
                     raise
@@ -503,7 +548,7 @@ class Turn:
             self.state["pending"] = None
             self.emit({"type": "cart", "cart": data})
         elif name == "preview_order":
-            self.previewed = True
+            self.previewed, self.preview = True, data
             self.state["pending"] = {"id": data["confirmation_id"], "total": data["total"], "turn": self.state["turn"]}
             self.emit({"type": "preview", "preview": data})
         elif name in ORDER_TOOLS or name == "place_order":
@@ -573,20 +618,25 @@ class Turn:
         for part in (p for c in self.history for p in c.parts or []):
             self.known_prices |= prices_in(part.function_response.response if part.function_response else part.text)
         notes: list[str] = []
-        thrown_away = 0
+        thrown_away, corrected = 0, False
         for round_no in range(MAX_ROUNDS):
+            self._round_start = len(self.reply)
             config = types.GenerateContentConfig(
                 system_instruction=build_system_prompt(self.profile, cart, self.state, notes),
                 tools=[types.Tool(function_declarations=declarations)] if round_no < MAX_ROUNDS - 1 else None,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             )
             try:
-                self._unsent = ""
                 content = await self._generate(config)
                 self.flush()
+            except LLMUnavailable:
+                if not self.previewed:
+                    raise
+                self._withdraw_draft()  # the cart and its preview are ready, so _finish can sum them up
+                break
             except InventedPrice as invented:
-                log.warning("Draft thrown away: it quoted %s, which no tool returned", invented)
-                self._unsent = ""
+                log.warning("Draft withdrawn: it quoted %s, which no tool returned", invented)
+                self._withdraw_draft()
                 thrown_away += 1
                 if thrown_away > 2:
                     self.say("I don't want to guess at dishes or prices. Which cuisine should I look up for you?")
@@ -596,12 +646,19 @@ class Turn:
                     f"Your last draft quoted {invented}, which no tool returned, so the user did not see it. Use only "
                     "dishes and prices from tool results. If you have none, call search_restaurants now."
                 ]
-                if self.reply.strip():
-                    notes.append(f'The user already sees this from you, continue without repeating it: "{self.reply}"')
+                continue
+            calls = [p.function_call for p in content.parts or [] if p.function_call]
+            if not calls and not corrected and (truth := self._unbacked_claim(self.reply[self._round_start :])):
+                log.warning("Draft withdrawn: it claimed a change, but %s", truth)
+                self._withdraw_draft()
+                corrected = True
+                notes = [
+                    f"Your last draft claimed something that did not happen: {truth}. The user did not see it. If they "
+                    "asked for that change, make it with a tool now. Otherwise answer without claiming it."
+                ]
                 continue
             notes = []
             self.history.append(content)
-            calls = [p.function_call for p in content.parts or [] if p.function_call]
             if not calls:
                 break
             if self.reply and not self.reply.endswith("\n"):
@@ -644,6 +701,16 @@ class Turn:
                 )
             else:
                 extra = fresh.text
+        elif self.previewed and not self.reply.strip():
+            shown = self.preview
+            items = ", ".join(f"{i['quantity']} x {i['name']}" for i in shown["items"])
+            extra = (
+                f"Aapke cart mein {items} hai, {shown['restaurant_name']} se. Total ₹{shown['total']}, lagbhag "
+                f'{shown["eta_minutes"]} minute mein. Order karne ke liye "haan" boliye.'
+                if self.state["hinglish"]
+                else f"Your cart now has {items} from {shown['restaurant_name']}. The total is ₹{shown['total']}, "
+                f'arriving in about {shown["eta_minutes"]} minutes. Reply "yes" to place the order.'
+            )
         elif self.previewed and not re.search(r"\b(?:yes|haan|han|confirm)\b|हाँ|हां", self.reply, re.IGNORECASE):
             hinglish = self.state["hinglish"]
             extra = 'Order karne ke liye "haan" boliye.' if hinglish else 'Reply "yes" to place this order.'
@@ -652,6 +719,8 @@ class Turn:
         claimed = re.search(r"\border (?:has been |is |was |is now )?(?:placed|confirmed)\b", self.reply, re.IGNORECASE)
         if claimed and not self.order_seen:
             extra = "To be clear, nothing has been ordered yet. " + extra
+        if truth := self._unbacked_claim(self.reply):
+            extra = f"To be clear, {truth}. " + extra
         if extra:
             self.say(("\n\n" if self.reply.strip() else "") + extra)
             self.history.append(types.Content(role="model", parts=[types.Part(text=extra)]))
@@ -661,12 +730,12 @@ class Turn:
         # Retries happen below, across models. The SDK's own would wait on the same exhausted one.
         client = genai.Client(
             api_key=settings.gemini_api_key,
-            http_options=types.HttpOptions(timeout=45_000, retry_options=types.HttpRetryOptions(attempts=1)),
+            http_options=types.HttpOptions(timeout=LLM_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)),
         )
         last = ""
         for wait in (0, 4, 12):
             await asyncio.sleep(wait)
-            # Skip a model that was rate limited moments ago, unless there is nothing else left to try.
+            # Skip a model that was rate limited or hung moments ago, unless there is nothing else left to try.
             ready = [m for m in settings.model_list if _resting_until.get(m, 0) < time.monotonic()]
             for model in ready or settings.model_list:
                 parts: list[types.Part] = []
@@ -686,12 +755,13 @@ class Turn:
                             parts.append(part)
                     self.usage.add(model, meta)
                     return types.Content(role="model", parts=_merge_text(parts) or [types.Part(text="")])
-                except errors.APIError as e:
-                    last = f"{model}: {e.code} {e.message or ''}"[:300]
+                except (errors.APIError, httpx2.TransportError) as e:
+                    code = e.code if isinstance(e, errors.APIError) else 0  # 0: no answer in time, or cut off
+                    last = f"{model}: {code or type(e).__name__} {getattr(e, 'message', None) or ''}"[:300]
                     log.warning("Gemini call failed: %s", last)
-                    if e.code == 429:
+                    if code in (0, 429):
                         _resting_until[model] = time.monotonic() + 30
-                    if parts or e.code not in (429, 500, 502, 503, 504):
+                    if parts or code not in (0, 429, 500, 502, 503, 504):
                         raise LLMUnavailable(last) from e
         raise LLMUnavailable(last)
 

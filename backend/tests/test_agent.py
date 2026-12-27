@@ -1,6 +1,8 @@
 """Genie's safety rules, tested with a scripted model that misbehaves on purpose. No LLM is called."""
 
+import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from google.genai import types
@@ -30,11 +32,13 @@ def genie(person, monkeypatch):
         who = person(**profile)
         conversation = {"id": None}
 
-        def chat(message: str, *steps: types.Content) -> list[dict]:
+        def chat(message: str, *steps: types.Content | Exception, ends="done") -> list[dict]:
             script = iter(steps)
 
             async def generate(self, _config):
                 step = next(script)
+                if isinstance(step, Exception):
+                    raise step
                 for part in step.parts:
                     if part.text:
                         self.draft(part.text)
@@ -44,7 +48,7 @@ def genie(person, monkeypatch):
             body = {"message": message, "conversation_id": conversation["id"]}
             lines = who.http.post("/api/chat", json=body).text.splitlines()
             events = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
-            assert events[-1]["type"] == "done", events[-1]
+            assert events[-1]["type"] == ends, events[-1]
             conversation["id"] = events[0]["id"]
             return events
 
@@ -59,7 +63,16 @@ def of(events: list[dict], kind: str) -> list[dict]:
 
 
 def text(events: list[dict]) -> str:
-    return "".join(e["delta"] for e in of(events, "text"))
+    """What the user is left looking at."""
+    shown, draft_start = "", 0
+    for e in events:
+        if e["type"] == "text":
+            shown += e["delta"]
+        elif e["type"] == "retract":
+            shown = shown[:draft_start]
+        else:
+            draft_start = len(shown)
+    return shown
 
 
 def test_yes_after_preview_places_one_order(genie):
@@ -101,12 +114,78 @@ def test_invented_prices_are_never_shown(genie):
         calls("get_menu", restaurant_id="R001"),
         says("Mysore Masala Dosa is ₹343, and two would be ₹686."),
     )
-    assert text(events) == "Sorry, that has shellfish. \n\nMysore Masala Dosa is ₹343, and two would be ₹686."
+    assert text(events) == "Mysore Masala Dosa is ₹343, and two would be ₹686."
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("data/notices/warnings\nSorry, no prawns.", "Sorry, no prawns."),
+    ("_Biryani isn't available. Try this?", "Biryani isn't available. Try this?"),
+    ("Sure!\n* Dosa\n* Idli", "Sure!\n* Dosa\n* Idli"),
+    ("* Dosa\n* Idli", "* Dosa\n* Idli"),
+    ("**Good news!** We have dosa.", "**Good news!** We have dosa."),
+])
+def test_leaked_tokens_at_the_start_are_dropped(genie, raw, shown):
+    assert text(genie()("hi", says(raw))) == shown
 
 
 def test_genie_stops_guessing_when_the_model_keeps_inventing(genie):
     events = genie()("surprise me", *[says("Mutton Sukka is ₹420.")] * 3)
     assert "420" not in text(events) and "don't want to guess" in text(events)
+
+
+def test_a_change_that_did_not_happen_is_not_claimed(genie):
+    chat = genie()
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    fixed = chat(
+        "remove it",
+        says("I've removed the dosa from your cart."),
+        calls("update_cart_item", dish_id=SAFE, quantity=0),
+        says("I've removed the dosa from your cart."),
+    )
+    assert text(fixed) == "I've removed the dosa from your cart." and of(fixed, "cart")[0]["cart"]["items"] == []
+    stubborn = chat("add it back", *[says("Maine dosa add kar diya hai.")] * 2)
+    assert "To be clear, your cart has not changed." in text(stubborn)
+    assert "nothing has been cancelled" in text(chat("cancel my order", *[says("Your order has been cancelled.")] * 2))
+
+
+def test_a_failed_turn_cancels_the_old_preview(genie):
+    chat = genie()
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    chat("swap it for something milder", RuntimeError("boom"), ends="error")
+    chat("yes", says("Which dish would you like instead?"))
+    assert chat.orders() == []
+
+
+def test_code_finishes_the_turn_when_the_model_stops_answering(genie):
+    chat = genie()
+    events = chat("a dosa", calls("add_to_cart", dish_id=SAFE), agent.LLMUnavailable("timeout"))
+    assert "Your cart now has 1 x Mysore Masala Dosa" in text(events) and "₹343" in text(events)
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+
+
+def test_a_hung_model_is_replaced_by_the_next_one(monkeypatch):
+    asked = []
+
+    class Models:
+        async def generate_content_stream(self, *, model, contents, config):
+            asked.append(model)
+            if len(asked) == 1:
+                raise agent.httpx2.ReadTimeout("no answer")
+
+            async def stream():
+                yield types.GenerateContentResponse(candidates=[types.Candidate(content=says("Hello!"))])
+
+            return stream()
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=Models()))
+    monkeypatch.setattr(agent.genai, "Client", lambda **_: client)
+    monkeypatch.setattr(agent, "_resting_until", {})
+    events: list[dict] = []
+    turn = agent.Turn("user", None, "hi", events.append)
+    turn.history = []
+    asyncio.run(turn._generate(types.GenerateContentConfig()))
+    turn.flush()
+    assert turn.reply == "Hello!" and len(set(asked)) == 2
 
 
 def test_a_swap_is_previewed_once(genie):

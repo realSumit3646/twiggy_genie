@@ -36,6 +36,7 @@ function apply(reply: Reply, event: ChatEvent): Reply {
       if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: last.text + event.delta }
       else parts.push({ type: 'text', text: event.delta })
       return { ...reply, parts }
+    case 'retract': return last?.type === 'text' ? { ...reply, parts: parts.slice(0, -1) } : reply
     case 'tool_call': {
       const step: Step = { id: event.id, name: event.name, args: event.args ?? {}, state: 'running' }
       if (last?.type === 'steps') parts[parts.length - 1] = { type: 'steps', steps: [...last.steps, step] }

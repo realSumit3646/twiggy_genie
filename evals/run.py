@@ -89,6 +89,7 @@ class Chat:
 
     async def _send_once(self, message: str) -> dict:
         turn = {"user": message, "reply": "", "events": [], "error": None}
+        draft_start = 0
         started = time.perf_counter()
         body = {"message": message, "conversation_id": self.conversation_id}
         async with self.http.stream("POST", "/api/chat", json=body, headers=self.headers) as res:
@@ -102,10 +103,13 @@ class Chat:
                     self.conversation_id = event["id"]
                 elif event["type"] == "text":
                     turn["reply"] += event["delta"]
+                elif event["type"] == "retract":
+                    turn["reply"] = turn["reply"][:draft_start]
                 elif event["type"] == "error":
                     turn["error"] = event.get("detail") or event["message"]
                 else:
                     turn["events"].append(event)
+                    draft_start = len(turn["reply"])
         turn["seconds"] = round(time.perf_counter() - started, 2)
         return turn
 

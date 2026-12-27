@@ -134,12 +134,17 @@ Sukka (₹420)", which is on no menu. The search had returned nothing safe, so t
 ([first-run.md](evals/results/first-run.md)) scored 39 of 40, and our checks then had no rule for invented prices.
 
 1. An empty search now returns real, safe alternatives, close to what was asked: fish instead of prawns.
-2. Model text is checked sentence by sentence before it is streamed. If it quotes a price no tool returned, the draft is
-   thrown away and the model has to search again.
+2. Model text is checked sentence by sentence as it streams. If it quotes a price no tool returned, the draft is
+   withdrawn and the model has to search again.
 3. The evals count an invented price as a violation.
+
+Our own test conversations then showed the same problem in another form: "I've cleared the khichdi from your cart", when
+no tool had done so. A draft that claims a change no tool made is now withdrawn too.
 
 ## Bonus features
 
+- **Group orders:** press **Order with friends** in the cart and share the link. Friends add dishes from that restaurant
+  without an account. Your diet and allergies apply to what they add, and only you can place the order.
 - **Hinglish and Hindi:** Genie replies the way the user writes. "Haan" confirms an order, "nahi" stops it.
 - **Voice:** speak an order and have replies read aloud, in browsers that support it.
 - **Time of day:** suggestions and starter prompts fit breakfast, lunch, snacks or dinner.
