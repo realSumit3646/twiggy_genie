@@ -1,0 +1,26 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.db
+*.db-*
+
+# node
+node_modules/
+frontend/dist/
+.vercel/
+
+# local-only material
+/Problem.txt
+/*.zip
+.claude/
+
+.vercel
+.env*

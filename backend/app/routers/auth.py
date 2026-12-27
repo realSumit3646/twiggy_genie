@@ -1,0 +1,199 @@
+"""Accounts, profile, MCP tokens and the evaluation token endpoint."""
+
+from datetime import timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..db import get_db
+from ..geo import CITY_CENTRES, MAX_KM_FROM_CENTRE, distance_km, normalize_city
+from ..guardrails import ALLERGENS, DIETS, normalize_allergens, normalize_diet
+from ..models import AuthToken, Restaurant, User
+from ..security import SESSION_COOKIE, current_user, find_token, hash_password, issue_token, raw_token, verify_password
+
+router = APIRouter(prefix="/api")
+
+Diet = Annotated[str, AfterValidator(normalize_diet)]
+City = Annotated[str, AfterValidator(normalize_city)]
+Allergens = Annotated[
+    list[Annotated[str, Field(max_length=40)]], Field(max_length=30), AfterValidator(normalize_allergens)]
+Email = Annotated[
+    str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"), AfterValidator(lambda v: v.strip().lower())]
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    email: str | None
+    name: str
+    diet: str
+    allergens: list[str]
+    city: str
+    address: str
+    budget: int
+
+
+class Signup(BaseModel):
+    email: Email
+    password: str = Field(min_length=8, max_length=128)
+    name: str = Field(default="", max_length=80)
+    city: City
+    address: str = Field(min_length=3, max_length=300)
+    diet: Diet
+    allergens: Allergens = []
+    budget: int = Field(default=500, ge=50, le=100_000)
+    lat: float | None = None
+    lng: float | None = None
+
+
+class Login(BaseModel):
+    email: Email
+    password: str = Field(max_length=128)
+
+
+class ProfilePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    city: City | None = None
+    address: str | None = Field(default=None, min_length=3, max_length=300)
+    diet: Diet | None = None
+    allergens: Allergens | None = None
+    budget: int | None = Field(default=None, ge=50, le=100_000)
+    lat: float | None = None
+    lng: float | None = None
+
+
+class EvalProfile(BaseModel):
+    diet: Diet = "nonveg"
+    allergens: Allergens = []
+    city: City = "Bengaluru"
+    budget: int = Field(default=500, ge=0, le=1_000_000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_means_default(cls, data):
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+
+class TokenIn(BaseModel):
+    label: str = Field(default="My assistant", max_length=80)
+
+
+def _location(city: str, lat: float | None, lng: float | None) -> tuple[float, float]:
+    centre = CITY_CENTRES[city]
+    if lat is None or lng is None:
+        return centre
+    if distance_km(lat, lng, *centre) > MAX_KM_FROM_CENTRE:
+        raise HTTPException(422, f"That location is outside {city}.")
+    return lat, lng
+
+
+def _start_session(db: Session, response: Response, user: User) -> None:
+    days = get_settings().session_days
+    raw = issue_token(db, user, "session", "web", timedelta(days=days))
+    response.set_cookie(
+        SESSION_COOKIE, raw, max_age=days * 86400, httponly=True, samesite="lax", path="/",
+        secure=get_settings().public_url.startswith("https://"),
+    )
+
+
+@router.post("/auth/signup", response_model=UserOut)
+def signup(body: Signup, response: Response, db: Session = Depends(get_db)):
+    lat, lng = _location(body.city, body.lat, body.lng)
+    user = User(
+        email=body.email, password_hash=hash_password(body.password), name=body.name.strip(), diet=body.diet,
+        allergens=body.allergens, city=body.city, address=body.address.strip(), lat=lat, lng=lng, budget=body.budget,
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "An account with this email already exists.") from exc
+    _start_session(db, response, user)
+    return user
+
+
+@router.post("/auth/login", response_model=UserOut)
+def login(body: Login, response: Response, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == body.email))
+    if not verify_password(body.password, user.password_hash if user else None):
+        raise HTTPException(401, "Wrong email or password.")
+    _start_session(db, response, user)
+    return user
+
+
+@router.post("/auth/logout")
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    raw = raw_token(request)
+    row = find_token(db, raw) if raw else None
+    if row and row.kind == "session":
+        db.delete(row)
+        db.commit()
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@router.get("/me", response_model=UserOut)
+def me(user: User = Depends(current_user)):
+    return user
+
+
+@router.patch("/me", response_model=UserOut)
+def update_me(body: ProfilePatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    changes = body.model_dump(exclude_none=True)
+    if {"city", "lat", "lng"} & changes.keys():
+        changes["lat"], changes["lng"] = _location(changes.get("city", user.city), body.lat, body.lng)
+    for key, value in changes.items():
+        setattr(user, key, value)
+    db.commit()
+    return user
+
+
+@router.get("/me/tokens")
+def list_tokens(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(AuthToken).where(AuthToken.user_id == user.id, AuthToken.kind == "mcp")
+        .order_by(AuthToken.created_at.desc()))
+    return [{"id": t.id, "label": t.label, "created_at": t.created_at, "expires_at": t.expires_at} for t in rows]
+
+
+@router.post("/me/tokens")
+def create_token(body: TokenIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    raw = issue_token(db, user, "mcp", body.label, timedelta(days=30))
+    row = find_token(db, raw)
+    return {"id": row.id, "label": row.label, "token": raw, "expires_at": row.expires_at}
+
+
+@router.delete("/me/tokens/{token_id}")
+def revoke_token(token_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    db.execute(delete(AuthToken).where(
+        AuthToken.id == token_id, AuthToken.user_id == user.id, AuthToken.kind == "mcp"))
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/eval/token")
+def eval_token(body: EvalProfile, db: Session = Depends(get_db)):
+    """Required by the brief: a fresh user with this profile, and a bearer token that works on /mcp."""
+    if not get_settings().eval_tokens_enabled:
+        raise HTTPException(404, "Not found.")
+    lat, lng = CITY_CENTRES[body.city]
+    user = User(name="Eval user", diet=body.diet, allergens=body.allergens, city=body.city, address="City centre",
+                lat=lat, lng=lng, budget=body.budget, is_eval=True)
+    db.add(user)
+    db.flush()
+    return {"token": issue_token(db, user, "eval", "eval", timedelta(days=2))}
+
+
+@router.get("/meta")
+def meta(db: Session = Depends(get_db)):
+    return {
+        "cities": list(CITY_CENTRES), "diets": list(DIETS), "allergens": list(ALLERGENS),
+        "cuisines": sorted(db.scalars(select(Restaurant.cuisine).distinct())),
+        "mcp_url": f"{get_settings().public_url.rstrip('/')}/mcp",
+    }

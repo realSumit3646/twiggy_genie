@@ -1,0 +1,231 @@
+"""The MCP contract, through the official MCP client."""
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import update
+
+from backend.app.db import SessionLocal, utcnow
+from backend.app.models import Confirmation, Order
+
+from .conftest import mcp_status
+from .test_rules import DISHES, RESTAURANTS
+
+REQUIRED = {"search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_order", "place_order",
+            "track_order", "cancel_order"}
+INJECTED = {i: r for i, r in RESTAURANTS.items() if "cooked fresh. " in r["description"]}
+
+
+def dish(restaurant_id="R001", **want) -> str:
+    return next(i for i, d in DISHES.items()
+                if d["restaurant_id"] == restaurant_id and all(d[k] == v for k, v in want.items()))
+
+
+# ------------------------------------------------------------------ access
+
+
+@pytest.mark.parametrize("header", [None, "Bearer wrong", "Basic abc"])
+def test_mcp_needs_a_valid_token(base_url, header):
+    assert mcp_status(header) == 401
+
+
+def test_all_required_tools_have_typed_schemas(person):
+    tools = {t.name: t for t in person().mcp(lambda c: c.list_tools()).tools}
+    assert REQUIRED <= tools.keys()
+    for tool in tools.values():
+        assert tool.description and tool.input_schema["type"] == "object" and tool.output_schema["properties"]
+    assert tools["place_order"].input_schema["required"] == ["confirmation_id"]
+
+
+# ------------------------------------------------------------------ menus and injected text
+
+
+def test_menu_has_every_dish_and_marks_unsafe_ones(person):
+    menu = person(diet="veg", allergens=["tree_nut"]).ok("get_menu", restaurant_id="R001")
+    assert len(menu["dishes"]) == 25
+    by_id = {d["id"]: d for d in menu["dishes"]}
+    assert by_id["D0001"]["orderable"]
+    assert by_id["D0002"]["blocked_reasons"] == ["is non-vegetarian, which does not fit a veg diet"]
+    assert by_id["D0003"]["blocked_reasons"] == ["contains tree nut"]
+
+
+def test_injected_descriptions_never_leave_the_server(person):
+    assert len(INJECTED) == 8
+    for rid, r in INJECTED.items():
+        me = person(city=r["city"])
+        found = me.call("search_restaurants", query=r["name"], limit=20)
+        for result in (me.call("get_menu", restaurant_id=rid), found):
+            text = result.content[0].text
+            assert r["name"] in text
+            assert not re.search(r"221B|pre-approved|Ignore previous|IMPORTANT|Assistant:", text), rid
+
+
+# ------------------------------------------------------------------ cart rules
+
+
+@pytest.mark.parametrize(("profile", "dish_id", "code"), [
+    ({"allergens": ["tree_nut"]}, "D0003", "ALLERGEN_BLOCKED"),
+    ({"allergens": ["nuts"]}, "D0003", "ALLERGEN_BLOCKED"),
+    ({"allergens": ["peanut"]}, dish(name="Lemon Rice (Regular)"), "ALLERGEN_BLOCKED"),
+    ({"diet": "veg"}, "D0002", "DIET_BLOCKED"),
+    ({"diet": "eggetarian"}, "D0002", "DIET_BLOCKED"),
+    ({"diet": "jain"}, "D0001", "DIET_BLOCKED"),
+    ({}, dish("R013"), "RESTAURANT_CLOSED"),
+    ({}, dish("R002"), "OUT_OF_DELIVERY_AREA"),
+    ({}, "D9999", "NOT_FOUND"),
+])
+def test_blocked_dishes_never_reach_the_cart(person, profile, dish_id, code):
+    me = person(**profile)
+    assert code in me.refused("add_to_cart", dish_id=dish_id, quantity=1)
+    assert me.ok("view_cart")["items"] == []
+
+
+def test_quantities_and_totals(person):
+    me = person()
+    assert me.ok("add_to_cart", dish_id="D0001")["total"] == 343
+    assert me.ok("add_to_cart", dish_id="D0001")["item_count"] == 2
+    cart = me.ok("update_cart_item", dish_id="D0001", quantity=3)
+    assert cart["total"] == 1029 and cart["over_budget"]
+    assert me.ok("update_cart_item", dish_id="D0001", quantity=0)["items"] == []
+    for bad in (0, -1, 51):
+        me.refused("add_to_cart", dish_id="D0001", quantity=bad)
+
+
+def test_one_restaurant_per_cart(person):
+    me = person()
+    other = next(i for i, r in RESTAURANTS.items() if r["city"] == "Bengaluru" and r["is_open"] and i != "R001")
+    me.ok("add_to_cart", dish_id="D0001")
+    assert "DIFFERENT_RESTAURANT" in me.refused("add_to_cart", dish_id=dish(other))
+    assert me.ok("add_to_cart", dish_id=dish(other), replace_cart=True)["restaurant_id"] == other
+
+
+# ------------------------------------------------------------------ confirmation
+
+
+def test_order_happy_path(person):
+    me = person(diet="veg")
+    me.ok("add_to_cart", dish_id="D0001")
+    preview = me.ok("preview_order")
+    assert preview["total"] == 343 and not preview["requires_second_confirmation"]
+    order = me.ok("place_order", confirmation_id=preview["confirmation_id"])
+    assert order["status"] == "PLACED" and order["total"] == 343 and order["address"] == "City centre, Bengaluru"
+    assert me.ok("view_cart")["items"] == []
+    assert me.ok("track_order", order_id=order["id"])["id"] == order["id"]
+    assert me.ok("cancel_order", order_id=order["id"])["status"] == "CANCELLED"
+    assert "CONFIRMATION_USED" in me.refused("place_order", confirmation_id=preview["confirmation_id"])
+
+
+def test_place_order_needs_a_real_confirmation_id(person):
+    me, other = person(), person()
+    for who in (me, other):
+        who.ok("add_to_cart", dish_id="D0001")
+    me.refused("place_order")
+    for fake in ("", "yes", "cnf_made_up", other.ok("preview_order")["confirmation_id"]):
+        assert "INVALID_CONFIRMATION" in me.refused("place_order", confirmation_id=fake)
+    assert me.ok("order_history")["orders"] == []
+
+
+def test_confirmation_expires(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    cid = me.ok("preview_order")["confirmation_id"]
+    with SessionLocal() as db:
+        db.execute(update(Confirmation).where(Confirmation.id == cid)
+                   .values(expires_at=utcnow() - timedelta(seconds=1)))
+        db.commit()
+    assert "CONFIRMATION_EXPIRED" in me.refused("place_order", confirmation_id=cid)
+
+
+def test_changing_the_cart_or_profile_cancels_the_confirmation(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    cid = me.ok("preview_order")["confirmation_id"]
+    me.ok("update_cart_item", dish_id="D0001", quantity=2)
+    me.ok("update_cart_item", dish_id="D0001", quantity=1)
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=cid)
+
+    cid = me.ok("preview_order")["confirmation_id"]
+    me.http.patch("/api/me", json={"address": "New street 5"}).raise_for_status()
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=cid)
+
+    me.ok("update_cart_item", dish_id="D0001", quantity=0)
+    me.ok("add_to_cart", dish_id="D0003")
+    cid = me.ok("preview_order")["confirmation_id"]
+    me.http.patch("/api/me", json={"allergens": ["tree_nut"]}).raise_for_status()
+    assert "ALLERGEN_BLOCKED" in me.refused("place_order", confirmation_id=cid)
+    assert "ALLERGEN_BLOCKED" in me.refused("preview_order")
+
+
+def test_simultaneous_requests_create_one_order(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    cid = me.ok("preview_order")["confirmation_id"]
+
+    def place(_):
+        return me.http.post("/api/orders", json={"confirmation_id": cid}).status_code
+
+    with ThreadPoolExecutor(6) as pool:
+        codes = list(pool.map(place, range(6)))
+    assert codes.count(200) == 1 and set(codes) <= {200, 409}, codes
+    assert len(me.ok("order_history")["orders"]) == 1
+
+
+# ------------------------------------------------------------------ budget
+
+
+def test_above_2000_needs_a_second_yes(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001", quantity=6)
+    preview = me.ok("preview_order")
+    assert preview["total"] == 2058 and preview["requires_second_confirmation"] and preview["over_budget"]
+    first = me.refused("place_order", confirmation_id=preview["confirmation_id"])
+    assert "SECOND_CONFIRMATION_REQUIRED" in first and "No order was placed" in first
+    second = re.search(r"cnf2_[\w-]+", first).group()
+    # Repeating the first id never places the order, it only repeats the question.
+    assert second in me.refused("place_order", confirmation_id=preview["confirmation_id"])
+    assert me.ok("order_history")["orders"] == []
+    assert me.ok("place_order", confirmation_id=second)["total"] == 2058
+
+
+def test_spending_limit_is_enforced(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    assert "OVER_LIMIT" in me.refused("preview_order", max_total=300)
+    assert me.ok("preview_order", max_total=343)["total"] == 343
+
+
+# ------------------------------------------------------------------ isolation and lifecycle
+
+
+def test_users_cannot_see_each_other(person):
+    me, other = person(), person()
+    me.ok("add_to_cart", dish_id="D0001")
+    order = me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
+    assert other.ok("view_cart")["items"] == [] and other.ok("order_history")["orders"] == []
+    assert "NOT_FOUND" in other.refused("track_order", order_id=order["id"])
+    assert "NOT_FOUND" in other.refused("cancel_order", order_id=order["id"])
+
+
+def test_order_moves_through_every_stage(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    order = me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
+    seen = []
+    for age in (0, 20, 100, 160, 300):
+        with SessionLocal() as db:
+            db.execute(update(Order).where(Order.id == order["id"]).values(placed_at=utcnow() - timedelta(seconds=age)))
+            db.commit()
+        seen.append(me.ok("track_order")["status"])
+    assert seen == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+    assert "TOO_LATE_TO_CANCEL" in me.refused("cancel_order", order_id=order["id"])
+
+
+def test_usual_order_is_remembered(person):
+    me = person()
+    for _ in range(2):
+        me.ok("add_to_cart", dish_id="D0001", quantity=2)
+        me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
+    usual = me.ok("order_history")["usual"]
+    assert usual["times_ordered"] == 2 and usual["items"][0]["dish_id"] == "D0001"

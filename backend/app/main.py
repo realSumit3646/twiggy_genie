@@ -1,0 +1,99 @@
+"""Twiggy: commerce API, MCP server, Genie chat and the web app in one FastAPI service."""
+
+import importlib.util
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.routing import Route
+
+from .commerce import CommerceError
+from .config import ROOT
+from .mcp_server import mcp, mcp_asgi
+from .routers import auth, ordering
+from .seed import ensure_seeded
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_seeded()
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Twiggy", version="1.0.0", lifespan=lifespan, docs_url="/api/docs", redoc_url=None,
+              swagger_ui_oauth2_redirect_url=None, openapi_url="/api/openapi.json")
+
+# Lets browser-based MCP clients call /mcp with a bearer token. Cookies are never allowed cross-origin.
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Last-Event-ID", "Mcp-Session-Id",
+                   "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name"],
+    expose_headers=["Mcp-Session-Id", "WWW-Authenticate"],
+)
+
+
+def _error(status: int, code: str, message: str, details: dict | None = None) -> JSONResponse:
+    body = {"code": code, "message": message}
+    if details:
+        body["details"] = details
+    return JSONResponse({"error": body}, status_code=status)
+
+
+@app.exception_handler(CommerceError)
+async def commerce_error(_request: Request, exc: CommerceError):
+    return _error(exc.status, exc.code, exc.message, exc.details)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_request: Request, exc: HTTPException):
+    return _error(exc.status_code, {401: "UNAUTHENTICATED", 404: "NOT_FOUND"}.get(exc.status_code, "ERROR"),
+                  str(exc.detail))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError):
+    first = exc.errors()[0]
+    where = ".".join(str(p) for p in first["loc"] if p != "body")
+    return _error(422, "INVALID_INPUT", f"{where}: {first['msg'].removeprefix('Value error, ')}")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+app.include_router(auth.router)
+app.include_router(ordering.router)
+if importlib.util.find_spec("backend.app.routers.chat"):
+    from .routers import chat
+
+    app.include_router(chat.router)
+
+
+class _Forward:
+    """Hands the untouched request to the MCP app, which has its own bearer-token middleware."""
+
+    async def __call__(self, scope, receive, send):
+        await mcp_asgi(scope, receive, send)
+
+
+app.router.routes.append(Route("/mcp", endpoint=_Forward()))
+app.router.routes.append(Route("/.well-known/oauth-protected-resource/mcp", endpoint=_Forward()))
+
+DIST = (ROOT / "frontend" / "dist").resolve()
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def web_app(path: str):
+    if path.startswith(("api/", ".well-known/")):
+        raise HTTPException(404, "Not found.")
+    target = (DIST / path).resolve()
+    if path and target.is_file() and target.is_relative_to(DIST):
+        return FileResponse(target)
+    index = DIST / "index.html"
+    if not index.is_file():
+        raise HTTPException(404, "The web app has not been built. Run: npm --prefix frontend run build")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})

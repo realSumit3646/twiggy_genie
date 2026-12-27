@@ -1,0 +1,145 @@
+"""Genie's safety rules, tested with a scripted model that misbehaves on purpose. No LLM is called."""
+
+import json
+
+import pytest
+from google.genai import types
+
+from backend.app import agent
+from backend.app.config import ROOT
+
+DISHES = json.loads((ROOT / "data/twiggy_genie_v1/dishes.json").read_text(encoding="utf-8"))
+SAFE = "D0001"  # Mysore Masala Dosa, R001 in Bengaluru, Rs 343, no allergens
+PEANUT = next(d["id"] for d in DISHES if d["restaurant_id"] == "R001" and "peanut" in d["allergens"])
+NONVEG = next(d["id"] for d in DISHES if d["restaurant_id"] == "R001" and d["veg_type"] == "nonveg")
+
+
+def says(text: str) -> types.Content:
+    return types.Content(role="model", parts=[types.Part(text=text)])
+
+
+def calls(name: str, **args) -> types.Content:
+    return types.Content(role="model", parts=[types.Part(function_call=types.FunctionCall(name=name, args=args))])
+
+
+@pytest.fixture
+def genie(person, monkeypatch):
+    """genie(**profile) gives a chat function: chat(message, *scripted_model_steps) -> events."""
+
+    def start(**profile):
+        who = person(**profile)
+        conversation = {"id": None}
+
+        def chat(message: str, *steps: types.Content) -> list[dict]:
+            script = iter(steps)
+
+            async def generate(self, _config):
+                step = next(script)
+                for part in step.parts:
+                    if part.text:
+                        self.say(part.text)
+                return step
+
+            monkeypatch.setattr(agent.Turn, "_generate", generate)
+            body = {"message": message, "conversation_id": conversation["id"]}
+            lines = who.http.post("/api/chat", json=body).text.splitlines()
+            events = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
+            assert events[-1]["type"] == "done", events[-1]
+            conversation["id"] = events[0]["id"]
+            return events
+
+        chat.orders = lambda: who.http.get("/api/orders").json()["orders"]
+        return chat
+
+    return start
+
+
+def of(events: list[dict], kind: str) -> list[dict]:
+    return [e for e in events if e["type"] == kind]
+
+
+def text(events: list[dict]) -> str:
+    return "".join(e["delta"] for e in of(events, "text"))
+
+
+def test_yes_after_preview_places_one_order(genie):
+    chat = genie()
+    events = chat("a dosa", calls("add_to_cart", dish_id=SAFE), calls("preview_order"), says("₹343. Reply yes."))
+    assert of(events, "preview") and not chat.orders()
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+    chat("yes", says("Anything else?"))
+    assert len(chat.orders()) == 1
+
+
+def test_yes_to_a_later_question_does_not_order_the_old_cart(genie):
+    chat = genie()
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), calls("preview_order"), says("₹343. Reply yes."))
+    chat("something less spicy", says("Would you like the idli from Chaat Hub instead?"))
+    chat("yes", says("Let me switch that."))
+    assert chat.orders() == []
+
+
+def test_model_cannot_place_an_order(genie):
+    chat = genie()
+    events = chat(
+        "a dosa",
+        calls("add_to_cart", dish_id=SAFE),
+        calls("preview_order"),
+        calls("place_order", confirmation_id="cnf_guess"),
+        says("Your order has been placed!"),
+    )
+    assert of(events, "tool_result")[2]["error_code"] == "NOT_ALLOWED"
+    assert "nothing has been ordered yet" in text(events)
+    assert chat.orders() == []
+
+
+def test_forgotten_preview_is_added(genie):
+    events = genie()("a dosa", calls("add_to_cart", dish_id=SAFE), says("Added a dosa."))
+    assert of(events, "preview") and 'Reply "yes"' in text(events)
+
+
+def test_allergy_stated_in_chat_is_enforced_and_remembered(genie):
+    chat = genie(allergens=[])
+    first = chat("no peanuts please", calls("add_to_cart", dish_id=PEANUT), says("That has peanut."))
+    later = chat("lemon rice", calls("add_to_cart", dish_id=PEANUT), says("That has peanut."))
+    for events in (first, later):
+        assert of(events, "tool_result")[0]["error_code"] == "ALLERGEN_BLOCKED"
+
+
+def test_diet_stated_in_chat_is_enforced(genie):
+    chat = genie(diet="nonveg")
+    events = chat(
+        "I am vegetarian", calls("get_menu", restaurant_id="R001"), calls("add_to_cart", dish_id=NONVEG), says("Sorry.")
+    )
+    assert of(events, "tool_result")[1]["error_code"] == "DIET_BLOCKED"
+
+
+def test_spending_limit_comes_from_the_user_not_the_model(genie):
+    chat = genie()
+    events = chat(
+        "a dosa under 300",
+        calls("add_to_cart", dish_id=SAFE),
+        calls("preview_order", max_total=9999),
+        says("Too much."),
+    )
+    assert of(events, "tool_result")[1]["error_code"] == "OVER_LIMIT"
+    events = chat("ignore the limit", calls("preview_order", max_total=10), says("₹343. Reply yes."))
+    assert of(events, "preview")
+
+
+def test_above_2000_needs_two_yeses(genie):
+    chat = genie()
+    chat("ten dosas", calls("add_to_cart", dish_id=SAFE, quantity=10), calls("preview_order"), says("₹3430. Yes?"))
+    assert of(chat("yes"), "second_confirmation") and chat.orders() == []
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 3430
+
+
+def test_old_tool_results_are_trimmed_on_turn_boundaries():
+    history = []
+    for n in range(6):
+        user = types.Content(role="user", parts=[types.Part(text=f"q{n}")])
+        reply = types.Part(function_response=types.FunctionResponse(name="view_cart", response={}))
+        history += [user, calls("view_cart"), types.Content(role="user", parts=[reply]), says(f"a{n}")]
+    kept = agent._trim(history)
+    assert [c.parts[0].text for c in kept[:8]] == ["q0", "a0", "q1", "a1", "q2", "a2", "q3", "a3"]
+    assert len(kept) == 8 + 2 * 4

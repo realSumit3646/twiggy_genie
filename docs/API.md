@@ -1,0 +1,62 @@
+# Twiggy API
+
+JSON in and out. Sign in with the `twiggy_session` cookie (web app) or `Authorization: Bearer <token>`.
+Errors are always `{"error": {"code": "ALLERGEN_BLOCKED", "message": "..."}}` with a 4xx status.
+Response shapes are defined in `backend/app/schemas.py`.
+
+## Accounts
+
+| Route | Body | Returns |
+|---|---|---|
+| `POST /api/auth/signup` | `{email, password, name, city, address, diet, allergens[], budget, lat?, lng?}` | `User`, sets cookie |
+| `POST /api/auth/login` | `{email, password}` | `User`, sets cookie |
+| `POST /api/auth/logout` | none | `{ok: true}` |
+| `GET /api/me` | none | `User` |
+| `PATCH /api/me` | any of `name, city, address, diet, allergens, budget, lat, lng` | `User` |
+| `GET /api/me/tokens` | none | `[{id, label, created_at, expires_at}]` |
+| `POST /api/me/tokens` | `{label}` | `{id, label, token, expires_at}` (token shown once) |
+| `DELETE /api/me/tokens/{id}` | none | `{ok: true}` |
+| `POST /api/eval/token` | `{diet, allergens[], city, budget}` | `{token}` for a fresh user |
+| `GET /api/meta` | none | `{cities[], diets[], allergens[], cuisines[], mcp_url}` |
+
+`User` = `{id, email, name, diet, allergens[], city, address, budget}`.
+`diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`.
+
+## Ordering
+
+| Route | Body or query | Returns |
+|---|---|---|
+| `GET /api/restaurants` | `query, cuisine, max_price, min_rating, min_spice, max_spice, max_eta_minutes, veg_only, include_closed, sort_by, limit` | `SearchOut` |
+| `GET /api/restaurants/{id}/menu` | none | `MenuOut` |
+| `GET /api/cart` | none | `CartOut` |
+| `POST /api/cart/items` | `{dish_id, quantity, replace_cart}` | `CartOut` |
+| `PUT /api/cart/items/{dish_id}` | `{quantity}` (0 removes) | `CartOut` |
+| `DELETE /api/cart` | none | `CartOut` |
+| `POST /api/orders/preview` | `{max_total?}` | `PreviewOut` |
+| `POST /api/orders` | `{confirmation_id}` | `OrderOut` |
+| `GET /api/orders` | none | `OrderHistoryOut` |
+| `GET /api/orders/{id}` | none | `OrderOut` |
+| `POST /api/orders/{id}/cancel` | none | `OrderOut` |
+| `GET /api/orders/{id}/events` | none | SSE, one `OrderOut` per status change, ends when delivered or cancelled |
+
+Above Rs 2,000 the first `POST /api/orders` fails with code `SECOND_CONFIRMATION_REQUIRED`, and the error also has
+`details: {confirmation_id, total}`. Ask the user again, then post that second id.
+
+## Genie chat
+
+`POST /api/chat` with `{message, conversation_id?}` returns Server-Sent Events. Each is `data: <json>`:
+
+| `type` | Other fields |
+|---|---|
+| `conversation` | `id` |
+| `text` | `delta` |
+| `tool_call` | `id, name, args` |
+| `tool_result` | `id, name, ok, summary, error_code?` |
+| `cart` | `cart` (`CartOut`) after any cart change |
+| `preview` | `preview` (`PreviewOut`): show it with a confirm button that sends the message "yes" |
+| `second_confirmation` | `confirmation_id, total, message`: ask again, the button sends "yes" |
+| `order` | `order` (`OrderOut`) after placing, tracking or cancelling |
+| `done` | `usage: {model, input_tokens, output_tokens, llm_calls, tool_calls, cost_usd, latency_ms}` |
+| `error` | `message` |
+
+`GET /api/chat/latest` returns `{conversation_id, messages: [{role: "user"|"assistant", text}]}` (id null if none).
