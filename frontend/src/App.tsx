@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { SESSION_EXPIRED, ApiError, api, type Cart, type Meta, type Order, type OrderHistory, type OrderStatus, type User } from './api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SESSION_EXPIRED, api, type Cart, type Meta, type Order, type OrderHistory, type OrderStatus, type User } from './api'
 import { AuthScreen } from './components/AuthScreen'
+import { Backdrop } from './components/Backdrop'
 import { Chat } from './components/Chat'
 import { ConnectDialog } from './components/ConnectDialog'
+import { Genie } from './components/Genie'
 import { DietMark, Icon, Logo } from './components/Icon'
 import { OrderPanel } from './components/OrderPanel'
 import { ProfileDialog } from './components/ProfileDialog'
+import { TalkStage } from './components/TalkStage'
+import { sceneFor, sceneNow, scenesFor, type Scene } from './food'
 import { dietLabel, isFinished, statusLine, words } from './format'
-import { useChat } from './useChat'
+import { replyText, useChat, type Item } from './useChat'
 import { useGroup } from './useGroup'
 import { allowSound, canSpeak, speak, stopSpeaking, type VoiceLang } from './voice'
 
@@ -20,13 +24,9 @@ export default function App() {
   const boot = useCallback(async () => {
     setFailure('')
     try {
-      setMeta(await api<Meta>('/api/meta'))
-      try {
-        setUser(await api<User>('/api/me'))
-      } catch (err) {
-        if (!(err instanceof ApiError) || err.status !== 401) throw err
-        setUser(null)
-      }
+      const [info, session] = await Promise.all([api<Meta>('/api/meta'), api<{ user: User | null }>('/api/session')])
+      setMeta(info)
+      setUser(session.user)
     } catch (err) {
       setFailure((err as Error).message)
     }
@@ -41,13 +41,45 @@ export default function App() {
   if (failure) {
     return (
       <main className="grid h-dvh place-items-center p-6 text-center">
-        <div><p role="alert" className="mb-4">{failure}</p><button type="button" className="btn-main" onClick={boot}>Try again</button></div>
+        <Backdrop scene="spice" />
+        <div className="paper max-w-sm px-8 py-9">
+          <h1 className="font-display text-2xl">The kitchen did not answer</h1>
+          <p role="alert" className="mt-2 mb-5">{failure}</p>
+          <button type="button" className="btn-main" onClick={boot}>Try again</button>
+        </div>
       </main>
     )
   }
-  if (!meta || user === undefined) return <main className="grid h-dvh place-items-center"><p className="pulse text-mute">Loading Twiggy…</p></main>
+  if (!meta || user === undefined) {
+    return (
+      <main className="grid h-dvh place-items-center">
+        <Backdrop scene="spice" />
+        <p className="pulse font-display text-2xl">Warming up the kitchen…</p>
+      </main>
+    )
+  }
   if (!user) return <AuthScreen meta={meta} notice={notice} onSignedIn={(u) => { setNotice(''); setUser(u) }} />
   return <Home key={user.id} meta={meta} user={user} onUser={setUser} />
+}
+
+/** The photo behind the page follows the food being talked about. When there is none, it wanders through the kitchens. */
+function useScene(items: Item[], cart: Cart | null, diet: string): Scene {
+  const [turn, setTurn] = useState(0)
+  const topic = useMemo(() => {
+    for (const item of items.slice(-6).reverse()) {
+      if (item.kind === 'reply' && item.busy) continue
+      const found = sceneFor(item.kind !== 'reply' ? item.text : item.card?.type === 'preview' ? item.card.preview.items[0].name : replyText(item))
+      if (found) return found
+    }
+    return cart?.items[0] ? sceneFor(cart.items[0].name) : null
+  }, [items, cart])
+  useEffect(() => {
+    if (topic || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') setTurn((n) => n + 1) }, 14_000)
+    return () => clearInterval(timer)
+  }, [topic])
+  const scenes = scenesFor(diet)
+  return topic && scenes.includes(topic) ? topic : scenes[(scenes.indexOf(sceneNow()) + turn) % scenes.length]
 }
 
 function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User | null) => void }) {
@@ -57,7 +89,10 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
   const [problem, setProblem] = useState('')
   const [busy, setBusy] = useState(false)
   const [loadingChat, setLoadingChat] = useState(true)
-  const [tab, setTab] = useState<'chat' | 'cart'>('chat')
+  const [tab, setTab] = useState<'talk' | 'chat' | 'cart'>('chat')
+  // On a wide screen the cart is always in view, so this side keeps showing the last way of talking to Genie.
+  const [mode, setMode] = useState<'talk' | 'chat'>('chat')
+  const go = (next: 'talk' | 'chat' | 'cart') => { setTab(next); if (next !== 'cart') setMode(next) }
   const [dialog, setDialog] = useState<'profile' | 'connect' | null>(null)
   const [lang, setLang] = useState<VoiceLang>('en-IN')
   // Speaking to Genie turns its voice on, unless the user has switched it off.
@@ -134,15 +169,28 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
     try { await work() } catch (err) { setProblem((err as Error).message) }
     setBusy(false)
   }
-  const ask = (message: string) => { setTab('chat'); void chat.send(message) }
+  const ask = (message: string) => { go(mode); void chat.send(message) }
   const count = cart?.item_count ?? 0
+  const scene = useScene(chat.items, cart, user.diet)
+  const voice = {
+    lang, onLang: setLang, listenAgain,
+    onVoice: (spoken: boolean) => { byVoice.current = spoken; if (spoken) setAloud((now) => now ?? true) },
+  }
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex items-center gap-2 border-b border-line bg-panel px-3 py-2 sm:px-5">
+      <Backdrop scene={scene} />
+      <header className="glass flex items-center gap-1 border-b border-line px-3 py-2 sm:gap-2 sm:px-5">
         <Logo />
-        <span className="text-lg font-bold max-sm:sr-only">Twiggy Genie</span>
-        <button type="button" onClick={() => setDialog('profile')} className="mr-auto ml-1 flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[15px] hover:bg-sunk sm:ml-4" aria-label="Edit your profile">
+        <span className="font-display text-xl max-sm:sr-only">Twiggy</span>
+        <div role="group" aria-label="How to talk to Genie" className="ml-3 flex rounded-full border border-line p-1 max-lg:hidden">
+          {(['talk', 'chat'] as const).map((m) => (
+            <button key={m} type="button" aria-pressed={mode === m} onClick={() => go(m)} className={`flex min-h-9 items-center gap-2 rounded-full px-4 font-semibold transition-colors ${mode === m ? 'bg-haldi text-on-haldi' : 'text-mute hover:text-ink'}`}>
+              {m === 'talk' ? <Genie face mood="idle" size={26} className="-my-1 -ml-1" /> : <Icon name="chat" size={18} />}{m === 'talk' ? 'Talk to Genie' : 'Chat'}
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={() => setDialog('profile')} className="mr-auto flex min-h-11 min-w-0 items-center gap-2 rounded-full px-3 text-left text-[15px] hover:bg-sunk" aria-label="Edit your profile">
           <DietMark diet={user.diet} />
           <span className="truncate">
             {dietLabel[user.diet]}<span className="max-sm:hidden"> in {user.city}</span>
@@ -152,22 +200,21 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
         </button>
         {canSpeak && (
           <button type="button" className="btn-icon" aria-pressed={Boolean(aloud)} onClick={() => { if (aloud) stopSpeaking(); else allowSound(); setAloud(!aloud) }} aria-label="Read replies aloud" title={aloud ? 'Reading replies aloud' : 'Read replies aloud'}>
-            <Icon name={aloud ? 'sound' : 'mute'} className={aloud ? 'text-leaf' : ''} />
+            <Icon name={aloud ? 'sound' : 'mute'} className={aloud ? 'text-brass' : ''} />
           </button>
         )}
-        <button type="button" className="btn-icon sm:w-auto sm:gap-2 sm:px-3 sm:font-semibold" onClick={() => setDialog('connect')} aria-label="Connect your assistant"><Icon name="plug" /><span className="max-lg:hidden">Connect your assistant</span></button>
-        <button type="button" className="btn-icon sm:w-auto sm:gap-2 sm:px-3 sm:font-semibold" onClick={() => { stopSpeaking(); chat.reset(); setTab('chat') }} aria-label="New chat"><Icon name="chat" /><span className="max-lg:hidden">New chat</span></button>
+        <button type="button" className="btn-icon xl:w-auto xl:gap-2 xl:px-4 xl:font-semibold" onClick={() => setDialog('connect')} aria-label="Connect your assistant" title="Connect your assistant"><Icon name="plug" /><span className="max-xl:hidden">Connect your assistant</span></button>
+        <button type="button" className="btn-icon xl:w-auto xl:gap-2 xl:px-4 xl:font-semibold" onClick={() => { stopSpeaking(); chat.reset(); go(mode) }} aria-label="New chat" title="New chat"><Icon name="repeat" /><span className="max-xl:hidden">New chat</span></button>
         <button type="button" className="btn-icon" aria-label="Log out" title="Log out" onClick={() => act(async () => { chat.stop(); await api('/api/auth/logout', 'POST'); onUser(null) })}><Icon name="exit" /></button>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <main className={`min-w-0 flex-1 ${tab === 'chat' ? '' : 'max-lg:hidden'}`}>
-          <Chat
-            chat={chat} user={user} usual={history?.usual ?? null} loading={loadingChat} lang={lang} onLang={setLang}
-            onVoice={(spoken) => { byVoice.current = spoken; if (spoken) setAloud((now) => now ?? true) }} listenAgain={listenAgain}
-          />
+        <main className={`min-w-0 flex-1 ${tab === 'cart' ? 'max-lg:hidden' : ''}`}>
+          {mode === 'talk'
+            ? <TalkStage chat={chat} user={user} cart={cart} {...voice} onChat={() => go('chat')} />
+            : <Chat chat={chat} user={user} usual={history?.usual ?? null} loading={loadingChat} {...voice} cart={cart} onCart={(c) => { setCart(c); if (sharing.group?.active) void sharing.refresh() }} />}
         </main>
-        <aside aria-label="Cart and orders" className={`w-full overflow-y-auto bg-sunk lg:w-[23.5rem] lg:shrink-0 lg:border-l lg:border-line ${tab === 'cart' ? '' : 'max-lg:hidden'}`}>
+        <aside aria-label="Cart and orders" className={`glass w-full overflow-y-auto lg:w-[23.5rem] lg:shrink-0 lg:border-l lg:border-line ${tab === 'cart' ? '' : 'max-lg:hidden'}`}>
           <OrderPanel
             cart={cart} history={history} active={active} busy={busy} chatBusy={chat.busy} problem={problem}
             group={sharing.group}
@@ -185,10 +232,11 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
         </aside>
       </div>
 
-      <nav aria-label="Sections" className="grid grid-cols-2 border-t border-line bg-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
-        {(['chat', 'cart'] as const).map((t) => (
-          <button key={t} type="button" aria-current={tab === t ? 'page' : undefined} onClick={() => setTab(t)} className={`flex min-h-13 items-center justify-center gap-2 font-semibold ${tab === t ? 'text-leaf' : 'text-mute'}`}>
-            <Icon name={t === 'chat' ? 'chat' : 'bag'} />{t === 'chat' ? 'Chat' : 'Cart and orders'}
+      <nav aria-label="Sections" className="glass grid grid-cols-3 border-t border-line pb-[env(safe-area-inset-bottom)] lg:hidden">
+        {([['talk', 'Talk', 'mic'], ['chat', 'Chat', 'chat'], ['cart', 'Cart', 'bag']] as const).map(([t, label, icon]) => (
+          <button key={t} type="button" aria-current={tab === t ? 'page' : undefined} onClick={() => go(t)} className={`relative flex min-h-14 items-center justify-center gap-2 font-semibold ${tab === t ? 'text-haldi' : 'text-mute'}`}>
+            {tab === t && <span className="absolute top-0 h-0.5 w-12 bg-haldi" />}
+            <Icon name={icon} />{label}
             {t === 'cart' && count > 0 && <span className="num min-w-6 rounded-full bg-haldi px-1.5 text-center text-sm text-on-haldi">{count}</span>}
           </button>
         ))}

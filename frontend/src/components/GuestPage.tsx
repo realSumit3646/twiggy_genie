@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ApiError, api, type GuestDish, type GuestView, type Meta } from '../api'
-import { clock, rupees, sentence, words } from '../format'
-import { addedBy } from './GroupShare'
+import { sceneFor, type Scene } from '../food'
+import { clock, rupees, words } from '../format'
+import { Backdrop } from './Backdrop'
+import { Flourish, Note } from './Dialog'
+import { Food } from './Food'
+import { Genie } from './Genie'
+import { Seal } from './GroupShare'
 import { DietMark, Icon, Logo } from './Icon'
-import { TicketTotal } from './Ticket'
+import { AllergyChips } from './ProfileFields'
 
 interface Guest { name: string; avoid: string[] }
 
@@ -11,11 +16,12 @@ const POLL_MS = 5000
 const vegLabel: Record<string, string> = { veg: 'Veg', egg: 'Contains egg', nonveg: 'Non-veg' }
 const spice = ['Not spicy', 'Mild', 'Mild', 'Medium spicy', 'Spicy', 'Very spicy']
 
-function Frame({ children }: { children: ReactNode }) {
+function Frame({ scene = 'thali', children }: { scene?: Scene; children: ReactNode }) {
   return (
     <div className="min-h-dvh">
-      <header className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-lg font-bold sm:px-6"><Logo />Twiggy Genie</header>
-      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">{children}</main>
+      <Backdrop scene={scene} />
+      <header className="flex items-center gap-3 px-4 pt-4 font-display text-xl sm:px-8 sm:pt-6"><Logo size={34} />Twiggy Genie</header>
+      <main className="mx-auto max-w-6xl px-3 pt-6 pb-8 sm:px-8 sm:pt-8">{children}</main>
     </div>
   )
 }
@@ -29,7 +35,11 @@ function GuestForm({ guest, allergens, onDone }: { guest: Guest; allergens: stri
     if (name.trim()) onDone({ name: name.trim().replace(/\s+/g, ' '), avoid })
   }
   return (
-    <form onSubmit={submit} className="mt-6 max-w-lg space-y-5 rounded-xl border border-line bg-panel p-5">
+    <form onSubmit={submit} className="paper rise mt-6 max-w-xl space-y-5 px-6 pt-7 pb-7 [--cut:20px] sm:px-9 sm:pt-8 sm:pb-9">
+      <div>
+        <h2 className="font-display text-[1.75rem] leading-tight">Pull up a chair</h2>
+        <Flourish className="mt-2" />
+      </div>
       <div>
         <label className="label" htmlFor="guest-name">Your name</label>
         <input id="guest-name" className="field" required maxLength={40} autoComplete="given-name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -37,44 +47,47 @@ function GuestForm({ guest, allergens, onDone }: { guest: Guest; allergens: stri
       </div>
       <fieldset>
         <legend className="label">Any allergies? (optional)</legend>
-        <div className="flex flex-wrap gap-2">
-          {allergens.map((a) => {
-            const on = avoid.includes(a)
-            return (
-              <button
-                key={a} type="button" aria-pressed={on} onClick={() => toggle(a)}
-                className={`inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 text-[15px] ${on ? 'border-chilli bg-chilli-soft font-semibold text-chilli' : 'border-line hover:bg-sunk'}`}
-              >
-                {on && <Icon name="check" size={14} />}{sentence(a)}
-              </button>
-            )
-          })}
-        </div>
-        <p className="mt-1.5 text-sm text-mute">Dishes labelled with these are left out.</p>
+        <AllergyChips choices={allergens} chosen={avoid} onToggle={toggle} />
+        <p className="mt-2 text-sm text-mute">Dishes labelled with these are left out.</p>
       </fieldset>
-      <button className="btn-main min-h-12 w-full text-lg">See the dishes</button>
+      <button className="btn-main min-h-13 w-full text-lg">See the dishes</button>
     </form>
   )
 }
 
-function DishRow({ dish, mine, busy, failed, onAdd }: { dish: GuestDish; mine: number; busy: boolean; failed?: string; onAdd: () => void }) {
+function Chillies({ level }: { level: number }) {
+  if (level < 1) return <span>Not spicy</span>
   return (
-    <li className="py-3">
-      <div className="flex items-center gap-3">
+    <span className="inline-flex items-center gap-1.5">
+      <span aria-hidden="true" className="inline-flex text-chilli">{Array.from({ length: Math.min(level, 5) }, (_, i) => <Icon key={i} name="chilli" size={15} className="-mr-1 last:mr-0" />)}</span>
+      {spice[level] ?? 'Spicy'}
+    </span>
+  )
+}
+
+function DishRow({ dish, mine, busy, adding, failed, onAdd }: { dish: GuestDish; mine: number; busy: boolean; adding: boolean; failed?: string; onAdd: () => void }) {
+  return (
+    <li className="py-3.5">
+      <div className="flex items-center gap-3.5 sm:gap-4">
+        <Food name={dish.name} className="cut size-22 [--cut:11px] sm:size-24" />
         <div className="min-w-0 flex-1">
-          <p className="flex items-start gap-2 font-semibold">
-            <span className="mt-1"><DietMark diet={dish.veg_type === 'egg' ? 'eggetarian' : dish.veg_type} /></span>
+          <p className="flex items-start gap-2 text-[17px] leading-snug font-bold">
+            <span className="mt-[3px]"><DietMark diet={dish.veg_type === 'egg' ? 'eggetarian' : dish.veg_type} /></span>
             <span><span className="sr-only">{vegLabel[dish.veg_type]}, </span>{dish.name}</span>
           </p>
-          <p className="pl-6 text-sm text-mute">
-            <span className="num font-semibold text-ink">{rupees(dish.price)}</span>, {spice[dish.spice_level]?.toLowerCase()}
-            {dish.allergens.length > 0 && `, contains ${dish.allergens.map(words).join(', ')}`}
-          </p>
-          {mine > 0 && <p className="pl-6 text-sm font-semibold text-leaf">You added {mine}</p>}
+          <p className="num mt-0.5 font-display text-xl leading-tight">{rupees(dish.price)}</p>
+          <p className="mt-0.5 text-sm leading-snug text-mute"><Chillies level={dish.spice_level} /></p>
+          {dish.allergens.length > 0 && <p className="text-sm leading-snug text-mute">Contains {dish.allergens.map(words).join(', ')}</p>}
         </div>
-        <button type="button" className="btn-quiet min-h-11 min-w-20" disabled={busy} onClick={onAdd} aria-label={`Add ${dish.name}, ${rupees(dish.price)}`}><Icon name="plus" size={16} />Add</button>
+        <button type="button" className="group flex shrink-0 flex-col items-center gap-0.5 disabled:opacity-60" disabled={busy} onClick={onAdd} aria-label={`Add ${dish.name}, ${rupees(dish.price)}`}>
+          <span className="relative grid size-12 place-items-center rounded-full bg-haldi text-on-haldi ring-1 ring-haldi ring-offset-3 ring-offset-panel transition-transform group-enabled:group-hover:scale-105 group-enabled:group-active:scale-95">
+            <Icon name="plus" size={22} className={adding ? 'pulse' : ''} />
+          </span>
+          <span aria-hidden="true" className={`mt-1 min-h-5 text-sm leading-5 font-semibold ${mine > 0 ? 'text-leaf' : 'text-mute'}`}>{mine > 0 ? `You: ${mine}` : 'Add'}</span>
+        </button>
       </div>
-      {failed && <p role="alert" className="mt-2 rounded-lg bg-chilli-soft px-3 py-2 text-[15px] text-chilli">{failed}</p>}
+      {mine > 0 && <p className="sr-only">You added {mine}</p>}
+      {failed && <Note tone="error" className="mt-3">{failed}</Note>}
     </li>
   )
 }
@@ -140,10 +153,11 @@ export function GuestPage({ token }: { token: string }) {
   if (ended) {
     return (
       <Frame>
-        <div className="mx-auto max-w-md py-12 text-center">
-          <h1 className="text-2xl font-bold">This group order has ended</h1>
+        <div className="paper rise mx-auto mt-[8dvh] max-w-md px-7 pt-8 pb-9 text-center [--cut:20px]">
+          <div className="mx-auto size-32"><Genie mood="idle" size={128} className="h-full w-full" /></div>
+          <h1 className="mt-3 font-display text-[1.75rem] leading-tight">This group order has ended</h1>
           <p className="mt-2 mb-6 text-mute">It was ordered, closed or has expired, or the link is incomplete. Ask your friend for a new one.</p>
-          <a className="btn-main min-h-11" href="/">Order for yourself</a>
+          <a className="btn-main min-h-12" href="/">Order for yourself</a>
         </div>
       </Frame>
     )
@@ -151,52 +165,74 @@ export function GuestPage({ token }: { token: string }) {
   if (!view) {
     return (
       <Frame>
-        {offline
-          ? <div className="py-12 text-center"><p role="alert" className="mb-4">{offline}</p><button type="button" className="btn-main" onClick={load}>Try again</button></div>
-          : <p className="pulse py-12 text-center text-mute">Loading the group order…</p>}
+        <div className="paper rise mx-auto mt-[8dvh] max-w-md px-7 pt-8 pb-9 text-center [--cut:20px]">
+          <div className="mx-auto size-32"><Genie mood={offline ? 'idle' : 'thinking'} size={128} className="h-full w-full" /></div>
+          {offline
+            ? <><p role="alert" className="mt-3 mb-5 text-lg">{offline}</p><button type="button" className="btn-main" onClick={load}>Try again</button></>
+            : <p role="status" className="pulse mt-3 text-lg text-mute">Loading the group order…</p>}
+        </div>
       </Frame>
     )
   }
 
   const mine = (id: string) => view.items.find((l) => l.dish_id === id)?.added_by.find((s) => s.name === guest.name)?.quantity ?? 0
   const count = view.items.reduce((n, l) => n + l.quantity, 0)
+  const toggle = (a: string) => save({ ...guest, avoid: guest.avoid.includes(a) ? guest.avoid.filter((x) => x !== a) : [...guest.avoid, a] })
   return (
-    <Frame>
-      <h1 className="text-2xl leading-tight font-bold sm:text-3xl">Add your dishes to {view.host_name}’s order</h1>
-      <p className="mt-1 text-mute">From {view.restaurant_name}, {view.cuisine}. {view.host_name} places the order at the end. Open until {clock(view.expires_at)}.</p>
-      {offline && <p role="alert" className="mt-4 rounded-lg bg-chilli-soft px-3 py-2 text-chilli">{offline}</p>}
+    <Frame scene={sceneFor(view.cuisine) ?? 'thali'}>
+      <h1 className="px-1 [text-shadow:0_2px_24px_rgb(12_5_6/0.8)]">
+        <span className="block text-lg font-semibold sm:text-xl">Add your dishes to {view.host_name}’s order</span>
+        <span className="sr-only"> from </span>
+        <span className="mt-1 block font-display text-[2.75rem] leading-[1.05] sm:text-6xl">{view.restaurant_name}</span>
+      </h1>
+      <p className="mt-3 max-w-xl px-1 text-ink [text-shadow:0_1px_12px_rgb(12_5_6/0.9)]">{view.cuisine}. {view.host_name} places the order at the end. Open until <span className="whitespace-nowrap">{clock(view.expires_at)}</span>.</p>
+      {offline && <Note tone="error" className="mt-4 max-w-xl">{offline}</Note>}
 
       {editing ? <GuestForm guest={guest} allergens={allergens} onDone={save} /> : (
-        <div className="mt-5 grid items-start gap-6 lg:grid-cols-[1fr_21rem]">
-          <section aria-label="Dishes">
-            <div className="flex flex-wrap items-center justify-between gap-x-4">
-              <p className="text-[15px]">Adding as <b>{guest.name}</b>{guest.avoid.length > 0 && <span className="text-chilli">, no {guest.avoid.map(words).join(', ')}</span>}</p>
-              <button type="button" className="inline-flex min-h-10 items-center gap-1.5 font-semibold text-leaf hover:underline" onClick={() => setEditing(true)}><Icon name="edit" size={16} />Change</button>
+        <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_23rem]">
+          <section aria-label="Dishes" className="paper px-5 pt-6 pb-4 [--cut:20px] sm:px-8 sm:pt-7">
+            <div className="flex items-center gap-3">
+              <Seal name={guest.name} className="size-10 text-lg" />
+              <p className="min-w-0 flex-1 leading-snug">Adding as <b className="break-words">{guest.name}</b></p>
+              <button type="button" className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-wine underline-offset-4 hover:underline" onClick={() => setEditing(true)}><Icon name="edit" size={16} />Change</button>
             </div>
-            {view.notes.map((n) => <p key={n} className="my-2 rounded-lg bg-haldi-soft px-3 py-2 text-[15px] text-haldi-ink">{n}</p>)}
-            {view.dishes.length === 0 ? <p className="py-6 text-mute">No dishes are available for this group order right now.</p> : (
-              <ul className="divide-y divide-line rounded-xl border border-line bg-panel px-4">
+            <details className="group mt-3 border-y border-line" open={guest.avoid.length > 0}>
+              <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 font-semibold [&::-webkit-details-marker]:hidden">
+                <span>{guest.avoid.length > 0 ? <>Leaving out <span className="text-chilli">{guest.avoid.map(words).join(', ')}</span></> : 'Leave out something you are allergic to'}</span>
+                <Icon name="down" size={18} className="text-brass transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="pb-4"><AllergyChips choices={allergens} chosen={guest.avoid} onToggle={toggle} /></div>
+            </details>
+            {view.notes.map((n) => <Note key={n} tone="info" live={false} className="mt-3">{n}</Note>)}
+            {view.dishes.length === 0 ? <p className="py-10 text-center text-mute">No dishes are available for this group order right now.</p> : (
+              <ul className="divide-y divide-line">
                 {view.dishes.map((d) => (
-                  <DishRow key={d.id} dish={d} mine={mine(d.id)} busy={adding !== null} failed={failed?.dish === d.id ? failed.message : undefined} onAdd={() => add(d)} />
+                  <DishRow key={d.id} dish={d} mine={mine(d.id)} busy={adding !== null} adding={adding === d.id} failed={failed?.dish === d.id ? failed.message : undefined} onAdd={() => add(d)} />
                 ))}
               </ul>
             )}
           </section>
-          <section id="shared-cart" aria-label="Shared cart" className="ticket space-y-3 px-5 pt-4 pb-7 lg:sticky lg:top-6">
-            <h2 className="text-xl font-bold">Shared cart</h2>
-            <ul className="divide-y divide-line" aria-live="polite">
-              {view.items.map((l) => (
-                <li key={l.dish_id} className="py-2">
-                  <div className="flex justify-between gap-3"><span><span className="num text-mute">{l.quantity} ×</span> {l.name}</span><span className="num font-semibold">{rupees(l.line_total)}</span></div>
-                  <p className="text-sm text-mute">{addedBy(l, view.host_name) || view.host_name}</p>
-                </li>
-              ))}
+          <section id="shared-cart" aria-label="Shared cart" className="paper ticket px-6 pt-6 pb-9 [mask-position:50%_0] [mask-repeat:repeat-x] [mask-size:12px_calc(100%+1px)] lg:sticky lg:top-6">
+            <h2 className="font-display text-2xl">Shared cart</h2>
+            <ul className="mt-2 divide-y divide-line border-y border-line" aria-live="polite">
+              {view.items.map((l) => {
+                const people = l.host_quantity > 0 || l.added_by.length === 0 ? [{ name: view.host_name, quantity: l.host_quantity || l.quantity }, ...l.added_by] : l.added_by
+                return (
+                  <li key={l.dish_id} className="py-3">
+                    <div className="flex items-end gap-2 leading-snug font-semibold"><span className="num self-start font-normal text-mute">{l.quantity} ×</span><span className="min-w-0">{l.name}</span><span className="leader" /><span className="num">{rupees(l.line_total)}</span></div>
+                    <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm text-mute">
+                      {people.map((p) => <span key={p.name} className="inline-flex items-center gap-1.5"><Seal name={p.name} className="size-6 text-xs" />{p.name === guest.name ? 'You' : p.name} {p.quantity}</span>)}
+                    </p>
+                  </li>
+                )
+              })}
+              {view.items.length === 0 && <li className="py-4 text-mute">Nothing yet. Add the first dish.</li>}
             </ul>
-            <TicketTotal total={view.total} />
-            <p className="text-sm text-mute">Added something by mistake? Ask {view.host_name} to remove it.</p>
+            <div className="flex items-baseline justify-between pt-3"><span className="text-lg font-bold">Total</span><span className="num font-display text-[2rem] leading-none">{rupees(view.total)}</span></div>
+            <p className="mt-3 text-sm text-mute">Added something by mistake? Ask {view.host_name} to remove it.</p>
           </section>
-          <a href="#shared-cart" className="sticky bottom-3 flex min-h-12 items-center justify-between rounded-lg bg-haldi px-4 font-semibold text-on-haldi lg:hidden">
-            <span className="flex items-center gap-2"><Icon name="bag" />Shared cart, {count} {count === 1 ? 'dish' : 'dishes'}</span><span className="num">{rupees(view.total)}</span>
+          <a href="#shared-cart" className="btn-main sticky bottom-3 z-10 min-h-14 justify-between! px-5 lg:hidden">
+            <span className="flex items-center gap-2.5"><Icon name="bag" />Shared cart, {count} {count === 1 ? 'dish' : 'dishes'}</span><span className="num font-display text-xl">{rupees(view.total)}</span>
           </a>
         </div>
       )}

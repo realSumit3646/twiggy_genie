@@ -1,43 +1,49 @@
 @import 'tailwindcss';
 
+/*
+  The page is a dark dining room with food photography behind it. .paper is a menu card lying on that table: it has the
+  same colour names with other values, so a component looks right on either surface without knowing where it is.
+*/
 :root {
-  color-scheme: light dark;
-  --bg: #eff3ee;
-  --panel: #ffffff;
-  --sunk: #e5ebe4;
-  --ink: #16211b;
-  --mute: #53625a;
-  --line: #d3dcd3;
-  --leaf: #1a5f3f;
-  --leaf-soft: #dcebe2;
-  --on-leaf: #ffffff;
-  --haldi: #f6c244;
-  --haldi-hover: #ecb42c;
-  --haldi-soft: #fdf1cf;
-  --haldi-ink: #6b4a00;
-  --on-haldi: #1d1600;
-  --chilli: #ab2417;
-  --chilli-soft: #fae4e0;
+  color-scheme: dark;
+  --bg: #170b0c;
+  --panel: #26130f;
+  --sunk: #3a1f18;
+  --ink: #fff2da;
+  --mute: #dcc7a8;
+  --line: rgb(220 182 110 / 0.3);
+  --leaf: #9fdaa8;
+  --leaf-soft: #1e3622;
+  --on-leaf: #0f2412;
+  --haldi: #f5a72d;
+  --haldi-hover: #ffc05a;
+  --haldi-soft: #4b2d0d;
+  --haldi-ink: #ffd894;
+  --on-haldi: #2a1204;
+  --chilli: #ffa593;
+  --chilli-soft: #4d1b15;
+  --brass: #dfba74;
+  --wine: #7a1626;
+  --on-wine: #fff2da;
+  --frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='42'%3E%3Cpath d='M14 .5H28L41.500 14V28L28 41.500H14L.5 28V14Z' fill='none' stroke='%23dfba74'/%3E%3C/svg%3E");
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #101512;
-    --panel: #19201c;
-    --sunk: #232c27;
-    --ink: #e8efea;
-    --mute: #a0b0a6;
-    --line: #303b35;
-    --leaf: #82d3a5;
-    --leaf-soft: #1d3528;
-    --on-leaf: #0d1f15;
-    --haldi: #f2bf43;
-    --haldi-hover: #ffd067;
-    --haldi-soft: #382c0e;
-    --haldi-ink: #f4cf78;
-    --on-haldi: #1d1600;
-    --chilli: #ff9a8d;
-    --chilli-soft: #3d1c17;
-  }
+.paper {
+  color-scheme: light;
+  --bg: #fcf3e1;
+  --panel: #fffaf0;
+  --sunk: #f3e4c8;
+  --ink: #2c1410;
+  --mute: #6b4a3c;
+  --line: #dcc59c;
+  --leaf: #1b6636;
+  --leaf-soft: #dcebd0;
+  --on-leaf: #ffffff;
+  --haldi-soft: #fde6ba;
+  --haldi-ink: #663900;
+  --chilli: #a92219;
+  --chilli-soft: #f9dcd2;
+  --brass: #855a18;
+  --frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='42'%3E%3Cpath d='M14 .5H28L41.500 14V28L28 41.500H14L.5 28V14Z' fill='none' stroke='%23c9a765'/%3E%3C/svg%3E");
 }
 
 @theme inline {
@@ -57,43 +63,104 @@
   --color-on-haldi: var(--on-haldi);
   --color-chilli: var(--chilli);
   --color-chilli-soft: var(--chilli-soft);
+  --color-brass: var(--brass);
+  --color-wine: var(--wine);
+  --color-on-wine: var(--on-wine);
   --font-sans: 'Mukta', 'Nirmala UI', system-ui, sans-serif;
+  --font-display: 'Rozha One', Georgia, 'Nirmala UI', serif;
 }
+/* Served from a fixed address so that index.html can ask for it early: the headline is the first thing on the page. */
+@font-face { font-family: 'Rozha One'; font-weight: 400; font-display: swap; src: url('/fonts/rozha-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
 
 html, body, #root { height: 100%; }
-body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; }
+/* Only html has a colour: a colour on body would cover the photo, which lies behind everything. */
+html { background: var(--bg); }
+body { margin: 0; color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
-:focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--haldi); outline-offset: 2px; }
+.paper :focus-visible { outline-color: var(--wine); }
 h1, h2, h3 { text-wrap: balance; }
+::selection { background: var(--haldi); color: var(--on-haldi); }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--brass) 55%, transparent) transparent; }
 
 @layer components {
-  .btn-main, .btn-quiet { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-1.5 font-semibold transition-colors disabled:opacity-55; }
-  .btn-main { @apply bg-haldi text-on-haldi enabled:hover:bg-haldi-hover; }
-  .btn-quiet { @apply border border-line bg-panel text-ink enabled:hover:bg-sunk; }
-  .btn-icon { @apply inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-mute transition-colors hover:bg-sunk hover:text-ink; }
-  .field { @apply min-h-11 w-full rounded-lg border border-line bg-panel px-3 py-2 text-ink placeholder:text-mute; }
-  .label { @apply mb-1 block text-sm font-semibold; }
+  /* Cut corners, like the edge of a printed menu card. */
+  .cut {
+    --c: var(--cut, 12px);
+    clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+  }
+  .paper {
+    @apply relative text-ink;
+    background: radial-gradient(120% 90% at 50% 0%, #fffaf0, var(--bg) 60%, #f7e9cd);
+    --c: var(--cut, 16px);
+    clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+  }
+  /* The thin inner line of a menu card. */
+  .paper::after { content: ''; position: absolute; inset: 5px; pointer-events: none; border: 1px solid transparent; border-image: var(--frame) 14 / calc(var(--cut, 16px) - 2px) stretch; }
+  .glass { background: rgb(23 11 12 / 0.72); backdrop-filter: blur(18px) saturate(1.25); }
 
-  /* Kitchen ticket: used wherever an order is itemised. The bottom edge is torn like a printed slip. */
+  .btn-main, .btn-quiet {
+    @apply relative inline-flex min-h-11 items-center justify-center gap-2 px-5 py-2 leading-tight font-bold disabled:opacity-55;
+    --c: 10px;
+    clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+    transition: background-color 0.18s, background-position 0.5s, transform 0.12s;
+  }
+  .btn-main {
+    @apply text-on-haldi;
+    background: linear-gradient(105deg, transparent 42%, rgb(255 255 255 / 0.55) 50%, transparent 58%) 130% 0 / 250% 100% no-repeat, linear-gradient(#ffc664, #f2991c);
+  }
+  .btn-main::after { content: ''; position: absolute; inset: 3px; pointer-events: none; border: 1px solid transparent; border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='42'%3E%3Cpath d='M14 .5H28L41.500 14V28L28 41.500H14L.5 28V14Z' fill='none' stroke='%23a55a06' stroke-opacity='.6'/%3E%3C/svg%3E") 14 / 9px stretch; }
+  .btn-main:enabled:hover { background-position: -30% 0, 0 0; }
+  .btn-quiet { @apply text-ink; border: 1px solid transparent; border-image: var(--frame) 14 / 10px stretch; }
+  .btn-quiet:enabled:hover { background-color: color-mix(in srgb, var(--brass) 20%, transparent); }
+  .btn-main:enabled:active, .btn-quiet:enabled:active, .btn-icon:enabled:active, .chip:enabled:active { transform: scale(0.97); }
+  .btn-main:focus-visible, .btn-quiet:focus-visible { outline: 2px solid var(--on-haldi); outline-offset: -6px; }
+  .btn-quiet:focus-visible { outline-color: var(--haldi); }
+  .paper .btn-quiet:focus-visible { outline-color: var(--wine); }
+
+  .btn-icon { @apply inline-flex size-11 shrink-0 items-center justify-center rounded-full text-mute hover:bg-sunk hover:text-ink disabled:opacity-50; transition: background-color 0.18s, color 0.18s, transform 0.12s; }
+  .chip { @apply inline-flex min-h-11 items-center gap-2 rounded-full border border-line px-4 py-1.5 text-left leading-tight text-ink; background: color-mix(in srgb, var(--panel) 72%, transparent); transition: background-color 0.18s, border-color 0.18s, transform 0.12s; }
+  .chip:enabled:hover, .chip[aria-pressed='true'] { border-color: var(--brass); background: color-mix(in srgb, var(--brass) 24%, var(--panel)); }
+  .field { @apply min-h-12 w-full border-0 border-b-2 border-line bg-panel px-3 py-2 text-ink placeholder:text-mute; border-radius: 3px 3px 0 0; transition: border-color 0.18s; }
+  .field:hover { border-color: var(--brass); }
+  .field:focus-visible { outline: none; border-color: var(--wine); box-shadow: inset 0 0 0 1px var(--line); }
+  .label { @apply mb-1 block text-sm font-semibold; }
+  .eyebrow { @apply text-[17px] text-brass; letter-spacing: 0.04em; }
+
+  /* The bill: cream paper whose bottom edge is torn off the roll. */
   .ticket {
-    @apply bg-panel;
-    border-radius: 10px 10px 0 0;
+    @apply text-ink;
+    background: radial-gradient(120% 90% at 50% 0%, #fffaf0, var(--bg) 70%);
+    border-radius: 3px 3px 0 0;
     padding-bottom: 14px;
     --tooth: 12px;
+    clip-path: none;
     mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% 100% / var(--tooth) 100%;
   }
+  .ticket::after { content: none; }
   .leader { flex: 1; min-width: 12px; border-bottom: 2px dotted var(--line); transform: translateY(-5px); }
   .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 }
 
 dialog { color: inherit; }
-dialog::backdrop { background: rgb(8 14 11 / 0.55); }
+dialog::backdrop { background: rgb(12 5 6 / 0.72); backdrop-filter: blur(6px); }
+
+/* The photo behind everything. */
+.backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: #170b0c; }
+.backdrop img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: saturate(1.25); animation: arrive 1.4s ease-out both, drift 40s ease-in-out infinite alternate; }
+.backdrop img:first-of-type:only-of-type { animation: drift 40s ease-in-out infinite alternate; }
+.backdrop::after { content: ''; position: absolute; inset: 0; background: radial-gradient(85% 80% at 45% 45%, rgb(28 8 4 / 0.28), rgb(20 6 5 / 0.74)), linear-gradient(rgb(20 6 5 / 0.45), rgb(20 6 5 / 0.05) 28%, rgb(20 6 5 / 0.6)); }
+@keyframes arrive { from { opacity: 0; } }
+@keyframes drift { from { transform: scale(1.02); } to { transform: scale(1.1) translate(-1.2%, -1%); } }
 
 .pulse { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
-.rise { animation: rise 0.22s ease-out; }
-@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.rise { animation: rise 0.35s cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+.steam { animation: steam 3.2s ease-in-out infinite; }
+@keyframes steam { 0% { opacity: 0; transform: translateY(6px) scaleX(0.9); } 45% { opacity: 0.8; } 100% { opacity: 0; transform: translateY(-14px) scaleX(1.15); } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

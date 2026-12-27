@@ -1,0 +1,13 @@
+# Twiggy Genie
+
+> Order food from any AI assistant. Twiggy is a small food delivery service for Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune with an MCP server and its own voice and chat assistant, Genie. The restaurants are a demo dataset, no real food is delivered.
+
+- MCP endpoint (Streamable HTTP, bearer token): https://twiggy-genie-ruddy-alpha.vercel.app/mcp
+- Tools: search_restaurants, get_menu, add_to_cart, update_cart_item, view_cart, preview_order, place_order, track_order, cancel_order, order_history
+- An order needs a preview first and the user's yes. Allergy, diet and spending limits are checked by the server on every call.
+
+## Docs
+
+- [README](https://github.com/realSumit3646/twiggy_genie): how to get a test token and connect an assistant
+- [Architecture](https://github.com/realSumit3646/twiggy_genie/blob/main/ARCHITECTURE.md): design and reasoning
+- [REST API](https://github.com/realSumit3646/twiggy_genie/blob/main/docs/API.md): routes and chat events

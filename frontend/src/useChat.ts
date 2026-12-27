@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { ApiError, api, streamChat, type Cart, type ChatEvent, type Order, type Preview, type Usage } from './api'
+import { ApiError, api, streamChat, type Cart, type ChatEvent, type DishPick, type Order, type Preview, type Usage } from './api'
 
 export interface Step {
   id: string
@@ -17,7 +17,7 @@ export type Card =
 export type Item =
   | { kind: 'user'; id: number; text: string }
   | { kind: 'status'; id: number; text: string }
-  | { kind: 'reply'; id: number; parts: Part[]; card?: Card; busy: boolean; error?: string; retry?: string; usage?: Usage }
+  | { kind: 'reply'; id: number; parts: Part[]; card?: Card; dishes?: DishPick[]; busy: boolean; error?: string; retry?: string; usage?: Usage }
 type Reply = Extract<Item, { kind: 'reply' }>
 
 interface Handlers {
@@ -46,6 +46,7 @@ function apply(reply: Reply, event: ChatEvent): Reply {
     case 'tool_result':
       return {
         ...reply,
+        dishes: event.dishes ?? reply.dishes, // the last search wins
         parts: parts.map((p) =>
           p.type !== 'steps'
             ? p

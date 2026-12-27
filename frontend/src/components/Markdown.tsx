@@ -25,7 +25,7 @@ export function Markdown({ text }: { text: string }) {
       while (i < lines.length && marker.test(lines[i])) items.push(lines[i++].replace(marker, ''))
       const List = marker === NUMBER ? 'ol' : 'ul'
       out.push(
-        <List key={start} className={`space-y-1 pl-5 ${marker === NUMBER ? 'list-decimal' : 'list-disc'}`}>
+        <List key={start} className={`space-y-1.5 pl-5 marker:text-brass ${marker === NUMBER ? 'list-decimal marker:font-bold' : 'list-disc'}`}>
           {items.map((item, n) => <li key={n}>{inline(item)}</li>)}
         </List>,
       )
@@ -35,5 +35,5 @@ export function Markdown({ text }: { text: string }) {
       i++
     } else i++
   }
-  return <div className="space-y-2 break-words">{out}</div>
+  return <div className="space-y-2.5 text-[17px] leading-relaxed break-words">{out}</div>
 }

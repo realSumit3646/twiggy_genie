@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 // SpeechRecognition is not in TypeScript's DOM types yet.
 interface Recognition {
@@ -80,6 +80,57 @@ export function allowSound() {
   void output.resume()
 }
 
+// --- What the face needs: is a reply being heard, and how loud is it right now ---
+
+let audible: AbortController | null = null // the reply that is being heard
+let meter: AnalyserNode | null = null
+let wave = new Float32Array(0)
+let fromServer = false
+const watchers = new Set<() => void>()
+function hear(job: AbortController | null) {
+  if (audible === job) return
+  audible = job
+  watchers.forEach((tell) => tell())
+}
+const watch = (tell: () => void) => { watchers.add(tell); return () => void watchers.delete(tell) }
+
+/** True while a reply is really being heard, not while it is still being fetched. */
+export const useSpeaking = () => useSyncExternalStore(watch, () => audible !== null)
+
+/** How loud Genie is right now, 0 to 1. Cheap enough to call on every animation frame. */
+export function loudness(): number {
+  if (!audible) return 0
+  if (!fromServer || !meter) return rhythm(performance.now())
+  if (wave.length !== meter.fftSize) wave = new Float32Array(meter.fftSize)
+  meter.getFloatTimeDomainData(wave)
+  let sum = 0
+  for (const v of wave) sum += v * v
+  return Math.min(1, Math.sqrt(sum / wave.length) * 5)
+}
+
+// The browser's own voice gives no audio, only (in most voices) a signal at each word. The mouth opens once per syllable.
+const SYLLABLE = 165
+const word = { at: 0, syllables: 0, seen: false }
+function rhythm(now: number): number {
+  let since = now - word.at
+  let syllables = word.syllables
+  if (!word.seen) {
+    // No word signals: phrases of nine syllables with a breath in between.
+    since %= SYLLABLE * 11
+    syllables = 9
+  }
+  const n = Math.floor(since / SYLLABLE)
+  if (n >= syllables) return 0
+  const stress = 0.55 + 0.45 * Math.abs(Math.sin((n + word.at) * 2.4))
+  return stress * Math.sin((Math.PI * (since % SYLLABLE)) / SYLLABLE) ** 0.8
+}
+function startWord(text: string, seen: boolean) {
+  word.at = performance.now()
+  word.seen = seen
+  // Vowel groups in Latin letters; in Devanagari about every second letter carries one.
+  word.syllables = Math.min(6, (text.match(/[aeiouy]+/gi)?.length ?? 0) + Math.ceil((text.match(/[\u0904-\u0939]/g)?.length ?? 0) / 1.5) || 1)
+}
+
 /** The browser lists its voices late, so ask once at the start. */
 if (canSpeak) speechSynthesis.getVoices()
 
@@ -100,20 +151,28 @@ export async function speak(text: string, lang: VoiceLang, conversationId?: stri
   current = job
   const own = bestVoice(/[\u0900-\u097f]/.test(text) ? 'hi-IN' : lang)
   // Edge has natural voices built in: they start at once and have no daily limit.
-  const played = !(own && quality(own) === 4) && conversationId ? await playFromServer(conversationId, job.signal) : false
-  if (!played && !job.signal.aborted) await readWithBrowser(text, own, lang, job.signal)
+  const played = !(own && quality(own) === 4) && conversationId ? await playFromServer(conversationId, job) : false
+  if (!played && !job.signal.aborted) await readWithBrowser(text, own, lang, job)
+  if (audible === job) hear(null)
   return !job.signal.aborted
 }
 
 export function stopSpeaking() {
   current?.abort()
   current = null
+  hear(null)
 }
 
 /** Play the reply while it arrives. False when the server has no voice to offer, so the browser should speak. */
-async function playFromServer(conversationId: string, signal: AbortSignal): Promise<boolean> {
+async function playFromServer(conversationId: string, job: AbortController): Promise<boolean> {
   if (!output) return false
   const out = output
+  const { signal } = job
+  if (!meter) {
+    meter = out.createAnalyser()
+    meter.fftSize = 512
+    meter.connect(out.destination)
+  }
   const playing: AudioBufferSourceNode[] = []
   signal.addEventListener('abort', () => playing.forEach((node) => node.stop()))
   let end = 0
@@ -135,9 +194,11 @@ async function playFromServer(conversationId: string, signal: AbortSignal): Prom
       for (let i = 0; i < samples; i++) channel[i] = view.getInt16(i * 2, true) / 32768
       const node = out.createBufferSource()
       node.buffer = buffer
-      node.connect(out.destination)
+      node.connect(meter)
       end = Math.max(end, out.currentTime + 0.03)
       node.start(end)
+      fromServer = true
+      hear(job)
       end += buffer.duration
       playing.push(node)
     }
@@ -148,14 +209,17 @@ async function playFromServer(conversationId: string, signal: AbortSignal): Prom
   return end > 0
 }
 
-function readWithBrowser(text: string, voice: SpeechSynthesisVoice | undefined, lang: VoiceLang, signal: AbortSignal) {
+function readWithBrowser(text: string, voice: SpeechSynthesisVoice | undefined, lang: VoiceLang, job: AbortController) {
   if (!canSpeak) return Promise.resolve()
+  const { signal } = job
   return new Promise<void>((resolve) => {
     const plain = text.replace(/[*_`#]/g, '').replace(/₹\s?([\d,]+\d|\d)/g, '$1 rupees').replace(/(\d) x /g, '$1 ')
     const utterance = new SpeechSynthesisUtterance(plain)
     utterance.lang = voice?.lang ?? lang
     if (voice) utterance.voice = voice
     utterance.onend = utterance.onerror = () => resolve()
+    utterance.onstart = () => { if (signal.aborted) return; fromServer = false; startWord('', false); hear(job) }
+    utterance.onboundary = (e) => { if (e.name !== 'sentence') startWord(/^\S*/.exec(plain.slice(e.charIndex))![0], true) }
     signal.addEventListener('abort', () => { speechSynthesis.cancel(); resolve() })
     speechSynthesis.speak(utterance)
   })

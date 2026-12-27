@@ -11,6 +11,7 @@ Response shapes are defined in `backend/app/schemas.py`.
 | `POST /api/auth/signup` | `{email, password, name, city, address, diet, allergens[], budget, lat?, lng?}` | `User`, sets cookie |
 | `POST /api/auth/login` | `{email, password}` | `User`, sets cookie |
 | `POST /api/auth/logout` | none | `{ok: true}` |
+| `GET /api/session` | none | `{user: User or null}`, always 200, reads only the login cookie |
 | `GET /api/me` | none | `User` |
 | `PATCH /api/me` | any of `name, city, address, diet, allergens, budget, lat, lng` | `User` |
 | `GET /api/me/tokens` | none | `[{id, label, created_at, expires_at}]` |
@@ -21,6 +22,10 @@ Response shapes are defined in `backend/app/schemas.py`.
 
 `User` = `{id, email, name, diet, allergens[], city, address, budget}`.
 `diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`.
+
+- The three `/api/me/tokens` routes need the browser login, not a token. An assistant's token cannot change the profile either (403).
+- After 10 failed logins to one account from one network address, further tries get 429 for up to 15 minutes.
+- Other websites can call only `/mcp` and `/api/eval/token`.
 
 ## Ordering
 
@@ -40,7 +45,7 @@ Response shapes are defined in `backend/app/schemas.py`.
 | `GET /api/orders/{id}/events` | none | SSE, one `OrderOut` per status change, ends when delivered or cancelled |
 
 Above Rs 2,000 the first `POST /api/orders` fails with code `SECOND_CONFIRMATION_REQUIRED`, and the error also has
-`details: {confirmation_id, total}`. Ask the user again, then post that second id.
+`details: {confirmation_id, total}`. Ask the user again, then post that second id. A preview that is refused cancels every earlier confirmation id of that cart.
 
 ## Group orders
 
@@ -71,13 +76,15 @@ Friends add dishes to the host's cart from a link. They need no account, and onl
 | `text` | `delta` |
 | `retract` | none. Drop the text received since the last tool step: it failed a check, and a new version follows |
 | `tool_call` | `id, name, args` |
-| `tool_result` | `id, name, ok, summary, error_code?` |
+| `tool_result` | `id, name, ok, summary, error_code?`, and after a search `dishes[]`: `{dish_id, name, restaurant_name, price, rating, eta_minutes, veg_type, spice_level, over_budget}` |
 | `cart` | `cart` (`CartOut`) after any cart change |
 | `preview` | `preview` (`PreviewOut`): show it with a confirm button that sends the message "yes" |
 | `second_confirmation` | `confirmation_id, total, message`: ask again, the button sends "yes" |
 | `order` | `order` (`OrderOut`) after placing, tracking or cancelling |
 | `done` | `usage: {model, input_tokens, output_tokens, llm_calls, tool_calls, cost_usd, latency_ms}` |
-| `error` | `message, code` (`LLM_UNAVAILABLE` or `INTERNAL`), `detail` |
+| `error` | `message, code` (`LLM_UNAVAILABLE` or `INTERNAL`) |
+
+After 30 messages in 5 minutes the answer is 429.
 
 `GET /api/chat/{conversation_id}/speech` returns Genie's last reply as raw sound (16-bit PCM, 24 kHz, mono) while it is
 generated, or 503 when no speech model can start in time. The web app then uses the browser's voice.

@@ -271,7 +271,7 @@ def test_a_preview_refused_for_a_diet_kills_earlier_ids(person):
 
 
 def test_above_the_profile_budget_is_said_and_one_yes_is_enough(person):
-    """A sample request is "chicken biryani for two" with no limit: more than a default budget, but what the user wants."""
+    """One sample request is "chicken biryani for two", without a limit. It costs more than the default budget."""
     me = person(budget=300)
     me.ok("add_to_cart", dish_id="D0001")
     preview = me.ok("preview_order")

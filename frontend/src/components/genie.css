@@ -1,0 +1,163 @@
+/* Genie, the character. Colours, moods and movement; the drawing is in Genie.tsx. */
+.gn {
+  --gn-skin-1: #ffd98f; --gn-skin-2: #f9ab40; --gn-skin-3: #dc7520; --gn-skin-4: #8a330c;
+  --gn-wine-1: #b83a47; --gn-wine-2: #85192a; --gn-wine-3: #5c0d1b; --gn-wine-4: #380610;
+  --gn-gold-1: #fff0bf; --gn-gold-2: #e6b451; --gn-gold-3: #a9701f; --gn-gold-4: #56310b;
+  --gn-hair-1: #1f0b07; --gn-hair-2: #43200f; --gn-hair-3: #855031;
+  --gn-green-0: #e2f7a8; --gn-green-1: #a5d95c; --gn-green-2: #4b9d38; --gn-green-3: #1c5a26;
+  --gn-red-1: #e2523a; --gn-lip: #7d2710; --gn-mouth: #4a0b10; --gn-iris-1: #c9791f; --gn-iris-2: #6d3410;
+  --gn-white: #fffaf0; --gn-shade: #e3c8a4; --gn-steam: #fff1d0; --gn-wood: #c98a4b;
+  --loud: 0;
+  display: block; flex-shrink: 0; overflow: visible;
+}
+.gn[data-face] { overflow: hidden; }
+.gn[data-face] .gn-eyes, .gn[data-face] .gn-smile-eyes { transform-box: fill-box; transform-origin: center; scale: 1.14; }
+.gn-line { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.gn .gn-deep { stroke: var(--gn-skin-4); stroke-linejoin: round; }
+.gn [data-on], .gn [data-m], .gn-smile-eyes { display: none; }
+.gn[data-mood='idle'] [data-on~='idle'], .gn[data-mood='listening'] [data-on~='listening'], .gn[data-mood='thinking'] [data-on~='thinking'],
+.gn[data-mood='speaking'] [data-on~='speaking'], .gn[data-mood='happy'] [data-on~='happy'] { display: inline; }
+
+/* Mouth: speaking sets data-mouth from the loudness, the other moods have one of their own. */
+.gn[data-mood='idle'] [data-m='rest'], .gn[data-mood='listening'] [data-m='small'], .gn[data-mood='thinking'] [data-m='hum'], .gn[data-mood='happy'] [data-m='grin'],
+.gn[data-mood='speaking']:not([data-mouth]) [data-m='mid'],
+.gn[data-mouth='rest'] [data-m='rest'], .gn[data-mouth='small'] [data-m='small'], .gn[data-mouth='round'] [data-m='round'],
+.gn[data-mouth='mid'] [data-m='mid'], .gn[data-mouth='wide'] [data-m='wide'] { display: inline; }
+.gn[data-mood='happy'] .gn-eyes { display: none; }
+.gn[data-mood='happy'] .gn-smile-eyes { display: inline; }
+
+/* The pose of each mood. It also holds without animation. */
+.gn-head, .gn-look, .gn-brow-l, .gn-brow-r, .gn-moustache { transition: transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.gn-head { transform-origin: 200px 220px; }
+.gn-brow-l, .gn-brow-r, .gn-eyes, .gn-moustache, .gn-earring, .gn-puff, .gn-twinkle { transform-box: fill-box; transform-origin: center; }
+.gn[data-mood='listening'] .gn-head { transform: translate(7px, 3px) rotate(8deg) scale(1.04); }
+.gn[data-face][data-mood='listening'] .gn-head { transform: rotate(6deg) scale(0.97); }
+.gn[data-mood='listening'] .gn-look { transform: translate(4px, -1px); }
+.gn[data-mood='listening'] .gn-brow-l, .gn[data-mood='listening'] .gn-brow-r { transform: translateY(-8px); }
+.gn[data-mood='thinking'] .gn-head { transform: rotate(-6deg); }
+.gn[data-mood='thinking'] .gn-look { transform: translate(5px, -8px); }
+.gn[data-mood='thinking'] .gn-brow-l { transform: translateY(2px) rotate(9deg); }
+.gn[data-mood='thinking'] .gn-brow-r { transform: translateY(-9px) rotate(6deg); }
+.gn[data-mood='happy'] .gn-brow-l, .gn[data-mood='happy'] .gn-brow-r { transform: translateY(-7px); }
+.gn[data-mood='happy'] .gn-moustache { transform: translateY(-3px) scale(1.05); }
+.gn[data-mood='speaking'] .gn-brow-l, .gn[data-mood='speaking'] .gn-brow-r { transform: translateY(calc(var(--loud) * -7px)); transition-duration: 0.12s; }
+.gn[data-mood='speaking'] .gn-moustache { transform: translateY(calc(var(--loud) * -3px)); transition: none; }
+.gn-ring { stroke: var(--gn-skin-1); }
+.gn-twinkle { fill: var(--gn-gold-1); }
+
+/* Spices circle the head: the far half of the way is drawn behind it, the near half in front. */
+.gn-orbit { --step: calc(var(--at) * 20%); offset-path: path('M14 66A186 38 0 0 0 386 66A186 38 0 0 0 14 66'); offset-rotate: 0deg; offset-distance: calc(var(--at) * 11% + 3%); }
+.gn-behind { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .gn-float { animation: gn-float 5s ease-in-out infinite; }
+  .gn-eyes { animation: gn-blink 4.6s infinite; }
+  .gn[data-mood='idle'] .gn-look { animation: gn-look 9s ease-in-out infinite; }
+  .gn[data-mood='idle'] .gn-head { animation: gn-nod 7s ease-in-out infinite; }
+  .gn-feather { transform-origin: 200px 78px; animation: gn-sway 3.6s ease-in-out infinite; }
+  .gn-earring { transform-origin: 50% 0; animation: gn-sway 2.4s ease-in-out infinite; }
+  .gn-tail { transform-origin: 200px 384px; animation: gn-tail 4s ease-in-out infinite; }
+  .gn-wisp { animation: gn-wisp 4.4s ease-in-out infinite; }
+  .gn-puff { animation: gn-puff 3.6s ease-in-out infinite; }
+  .gn-glow { transform-origin: 200px 215px; animation: gn-glow 5s ease-in-out infinite; }
+  .gn-arm { animation: gn-arrive 0.35s ease-out; }
+  .gn-wave { transform-origin: 250px 258px; animation: gn-arrive 0.35s ease-out, gn-wave 4s ease-in-out infinite; }
+  .gn-cup { transform-origin: 290px 230px; animation: gn-arrive 0.35s ease-out, gn-cup 1.8s ease-in-out infinite; }
+  .gn-ring { animation: gn-ring 1.05s linear infinite reverse; }
+  .gn-stir { transform-origin: 250px 258px; animation: gn-arrive 0.35s ease-out, gn-stir 1.7s ease-in-out infinite; }
+  .gn[data-mood='thinking'] .gn-float { animation-duration: 3.4s; }
+  .gn-orbit { animation: gn-orbit 7s linear infinite; animation-delay: calc(var(--at) * -1.4s); }
+  .gn-behind { animation-name: gn-orbit, gn-far; animation-timing-function: linear, steps(1); }
+  .gn-front { animation-name: gn-orbit, gn-near; animation-timing-function: linear, steps(1); }
+  .gn[data-mood='speaking'] .gn-head { transform: translateY(calc(var(--loud) * -5px)) rotate(calc(var(--loud) * 2.5deg - 1deg)); transition-duration: 0.14s; }
+  .gn-talk-l { transform-origin: 150px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 1.9s ease-in-out infinite; }
+  .gn-talk-r { transform-origin: 250px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 2.3s ease-in-out -0.8s infinite reverse; }
+  .gn[data-mood='happy'] .gn-float { animation: gn-bounce 0.9s cubic-bezier(0.4, 0, 0.4, 1) infinite; }
+  .gn[data-mood='happy'] .gn-head { animation: gn-sway 1.8s ease-in-out infinite; }
+  .gn-cheer-l { transform-origin: 150px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 0.9s ease-in-out infinite; }
+  .gn-cheer-r { transform-origin: 250px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 0.9s ease-in-out infinite reverse; }
+  .gn-twinkle { animation: gn-twinkle 1.6s ease-in-out infinite; }
+  /* A small head next to a message only blinks. */
+  .gn[data-face] :is(.gn-head, .gn-feather, .gn-earring, .gn-look) { animation: none; }
+}
+@keyframes gn-float { 50% { transform: translateY(-9px); } }
+@keyframes gn-bounce { 50% { transform: translateY(-16px); } }
+@keyframes gn-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.06); } }
+@keyframes gn-look { 0%, 28%, 62%, 100% { transform: none; } 34%, 44% { transform: translate(-6px, 1px); } 50%, 58% { transform: translate(5px, -2px); } }
+@keyframes gn-nod { 0%, 100% { transform: rotate(-1.5deg); } 50% { transform: rotate(2deg); } }
+@keyframes gn-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+@keyframes gn-tail { 0%, 100% { transform: skewX(-2.5deg); } 50% { transform: skewX(2.5deg); } }
+@keyframes gn-wisp { 0% { opacity: 0; transform: translateY(16px); } 45% { opacity: 1; } 100% { opacity: 0; transform: translateY(-34px); } }
+@keyframes gn-puff { 0%, 100% { transform: translate(-3px, 4px) scale(0.85); } 50% { transform: translate(4px, -7px) scale(1.2); } }
+@keyframes gn-glow { 50% { transform: scale(1.06); opacity: 0.8; } }
+@keyframes gn-arrive { from { opacity: 0; } }
+@keyframes gn-wave { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(6deg); } }
+@keyframes gn-cup { 0%, 100% { transform: none; } 50% { transform: translate(-3px, -3px) rotate(-3deg); } }
+@keyframes gn-ring { 0% { opacity: 0; } 40% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes gn-stir { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(9deg) translateY(4px); } }
+@keyframes gn-talk { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(7deg); } }
+@keyframes gn-orbit { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes gn-near { 0% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes gn-far { 0% { opacity: 0; } 50%, 100% { opacity: 1; } }
+@keyframes gn-twinkle { 0%, 100% { transform: scale(0.25) rotate(0deg); opacity: 0.3; } 50% { transform: scale(1.1) rotate(45deg); opacity: 1; } }
+
+/* The stage: Genie, the words, one round button. Sizes follow the room the stage has, not the window. */
+.talk { container-type: size; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.talk-body { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 8px 16px 0; overflow-y: auto; }
+.talk-genie { flex: none; width: min(56cqh, 92cqw, 560px); transition: width 0.45s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.talk-genie .gn { width: 100%; height: auto; }
+.talk-words { width: min(100%, 44rem); padding: 4px 0 8px; text-align: center; background: radial-gradient(closest-side, rgb(23 11 12 / 0.78), rgb(23 11 12 / 0.5) 62%, transparent); text-shadow: 0 1px 14px rgb(23 11 12 / 0.9); }
+.talk-line { font-size: clamp(1.5rem, 4.6cqw, 2.4rem); line-height: 1.2; text-wrap: balance; }
+.talk-asked { margin-bottom: 4px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-caption { max-height: 24cqh; overflow-y: auto; font-size: clamp(1.125rem, 2.2cqw, 1.375rem); line-height: 1.45; text-wrap: pretty; }
+.talk-caption :is(ul, ol) { display: inline-block; text-align: left; }
+.talk-caption[tabindex] { max-height: 34cqh; padding-bottom: 26px; mask: linear-gradient(#000 calc(100% - 30px), transparent); }
+.talk-body:has(.talk-caption[tabindex]) .talk-genie { width: min(42cqh, 78cqw, 420px); }
+.talk-short { font-size: clamp(1.4rem, 3.6cqw, 2rem); line-height: 1.25; }
+.talk-card { margin-top: 14px; display: flex; justify-content: center; text-align: left; text-shadow: none; }
+.talk-card > * { width: 100%; }
+.talk[data-card] .talk-genie { width: min(26cqh, 60cqw, 300px); }
+.talk[data-card='order'] .talk-genie { width: min(44cqh, 80cqw, 440px); }
+.talk[data-card] .talk-caption { max-height: 15cqh; font-size: 1.125rem; }
+
+.talk-bar { flex: none; padding: 6px 12px 16px; text-align: center; background: linear-gradient(transparent, rgb(23 11 12 / 0.7) 45%); }
+.talk-state { margin-bottom: 10px; font-weight: 600; color: var(--brass); }
+.talk-controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: clamp(12px, 4cqw, 28px); }
+.talk-mic {
+  position: relative; display: grid; place-items: center; width: 84px; height: 84px; border-radius: 50%; color: var(--on-haldi);
+  background: radial-gradient(circle at 36% 26%, #ffe3a6, #f8b23f 42%, #d97a13 100%) content-box, conic-gradient(from 210deg, #fff0bf, #a9701f 18%, #f3cf80 34%, #7c4c12 52%, #ffeab0 70%, #a9701f 86%, #fff0bf) border-box;
+  padding: 7px; box-shadow: 0 10px 28px rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(86 49 11 / 0.7), inset 0 0 0 6px rgb(86 49 11 / 0.35);
+  transition: transform 0.15s, filter 0.2s;
+}
+.talk-mic:enabled:hover { filter: brightness(1.07); transform: scale(1.03); }
+.talk-mic:enabled:active { transform: scale(0.96); }
+.talk-mic:disabled { filter: saturate(0.35) brightness(0.75); }
+.talk-mic:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+.talk-mic > i { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--haldi); opacity: 0; pointer-events: none; }
+.talk-mic[aria-pressed='true'] { color: #fff2da; background: radial-gradient(circle at 36% 26%, #c84a56, #8a1a2b 48%, #560c18 100%) content-box, conic-gradient(from 210deg, #fff0bf, #a9701f 18%, #f3cf80 34%, #7c4c12 52%, #ffeab0 70%, #a9701f 86%, #fff0bf) border-box; }
+.talk-mic[aria-pressed='true'] > i { opacity: 0.7; animation: talk-ring 1.8s ease-out infinite; }
+.talk-mic[aria-pressed='true'] > i + i { animation-delay: -0.9s; }
+@keyframes talk-ring { from { transform: scale(1); opacity: 0.9; } to { transform: scale(1.6); opacity: 0; } }
+
+/* No speech recognition in this browser: a text line takes the place of the microphone. */
+.talk-form { display: flex; align-items: center; gap: 4px; grid-column: 1 / -1; order: -1; width: min(100%, 26rem); margin-inline: auto; text-align: left; }
+.talk-controls:has(.talk-form) { grid-template-columns: 1fr 1fr; }
+
+/* On a phone the bill needs the height, so Genie stands next to the words above it. */
+@container (max-width: 819px) {
+  .talk-body:has(.talk-card) { display: grid; grid-template-columns: 124px 1fr; align-content: safe center; align-items: center; gap: 0 10px; }
+  .talk-body:has(.talk-card) .talk-genie { width: 124px; }
+  .talk-body:has(.talk-card) .talk-words { display: contents; }
+  .talk-body:has(.talk-card) .talk-words > * { grid-column: 1 / -1; }
+  .talk-body:has(.talk-card) .talk-words > .talk-caption { grid-column: 2; max-height: 124px; padding-block: 4px; mask: none; text-align: left; font-size: 1.0625rem; line-height: 1.35; text-shadow: 0 1px 10px rgb(23 11 12), 0 0 22px rgb(23 11 12); }
+  .talk-body:has(.talk-card) .talk-short { font-size: 1.25rem; line-height: 1.25; }
+  .talk-body:has(.talk-card) .talk-asked { display: none; }
+  .talk-card { margin-top: 4px; }
+}
+/* Room for two columns: the bill lies next to Genie. */
+@container (min-width: 820px) {
+  .talk[data-card] .talk-body, .talk-body:has(.talk-card) { flex-direction: row; justify-content: center; gap: 24px; }
+  .talk-body:has(.talk-card) .talk-genie { width: min(66cqh, 44cqw, 520px); }
+  .talk-body:has(.talk-card) .talk-words { width: min(46cqw, 28rem); }
+}
+@media (prefers-reduced-motion: reduce) { .gn-front:nth-child(3) { offset-distance: 88%; } .talk-mic[aria-pressed='true'] { outline: 3px solid var(--haldi); outline-offset: 5px; } }

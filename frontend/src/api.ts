@@ -88,12 +88,29 @@ export interface Usage {
   latency_ms: number
 }
 
+/** A dish as a search shows it: enough for a card with an Add button. */
+export interface DishPick {
+  dish_id: string
+  name: string
+  restaurant_name: string
+  price: number
+  rating: number
+  eta_minutes: number | null
+  veg_type: string // veg, egg or nonveg
+  spice_level: number // 0 to 5
+  over_budget?: boolean
+}
+/** The part of GET /api/restaurants that the home screen shows. */
+export interface SearchResult {
+  restaurants: { name: string; dishes: (Omit<DishPick, 'dish_id' | 'restaurant_name' | 'over_budget'> & { id: string; orderable: boolean })[] }[]
+}
+
 export type ChatEvent =
   | { type: 'conversation'; id: string }
   | { type: 'text'; delta: string }
   | { type: 'retract' }
   | { type: 'tool_call'; id: string; name: string; args: Record<string, unknown> }
-  | { type: 'tool_result'; id: string; name: string; ok: boolean; summary: string; error_code?: string | null }
+  | { type: 'tool_result'; id: string; name: string; ok: boolean; summary: string; error_code?: string | null; dishes?: DishPick[] }
   | { type: 'cart'; cart: Cart }
   | { type: 'preview'; preview: Preview }
   | { type: 'second_confirmation'; confirmation_id: string; total: number; message: string }

@@ -154,7 +154,10 @@ no tool had done so. A draft that claims a change no tool made is now withdrawn 
 - **Voice, hands-free:** press the microphone and speak. Genie answers aloud with an Indian accent, then listens for your
   "yes". The text is on screen first, so the chat never waits for the voice. If the speech model's free daily limit is
   used up, the browser's own voice takes over.
-- **Time of day:** suggestions and starter prompts fit breakfast, lunch, snacks or dinner.
+- **Genie, face to face:** the **Talk to Genie** screen has a drawn, animated character that listens, stirs the pot while it
+  thinks, and moves its mouth with the sound of its voice. The typed chat is one tap away and shares the same conversation.
+- **Time of day:** suggestions and starter prompts fit breakfast, lunch, snacks or dinner. The photo behind the page follows
+  the food you talk about, and people who avoid meat never see any there.
 - **Your usual:** Genie remembers what you order most.
 
 ## Known limits

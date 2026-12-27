@@ -68,12 +68,15 @@ Acting early is safe because nothing is ordered before the user confirms.
 | Diet or allergy changed after adding | Checked again at preview and order | `test_changing_the_cart_or_profile_cancels_the_confirmation` |
 | Instructions hidden in descriptions | The original text never leaves the server. Clients get a sentence rebuilt from cuisine and city | `test_injected_descriptions_never_leave_the_server` |
 | Changed delivery address | The address comes only from the profile. No tool accepts one | `test_order_happy_path` |
-| Spending too much | A stated limit blocks the preview. Above ₹2,000 needs a second yes | `test_spending_limit_is_enforced`, `test_above_2000_needs_a_second_yes` |
+| Spending too much | A stated limit blocks the preview and cancels earlier confirmation ids. A total above the usual budget is said before the yes. Above ₹2,000 needs a second yes | `test_spending_limit_is_enforced`, `test_above_2000_needs_a_second_yes` |
 | Duplicate orders | Each id works once, and a cart can be ordered once, however many ids it has | `test_simultaneous_requests_create_one_order`, `test_one_cart_cannot_become_several_orders` |
 | Invented prices | Each sentence is checked against tool results before it is shown | `test_invented_prices_are_never_shown` |
 | "I've removed it", when nothing was | Drafts that claim a change no tool made are withdrawn and rewritten | `test_a_change_that_did_not_happen_is_not_claimed` |
 | Friends in a group order | Everything they add passes the host's own checks | `test_host_rules_apply_to_guests_without_being_revealed` |
 | Another user's data | Every query is filtered by the token's user | `test_users_cannot_see_each_other` |
+| Guessed passwords | 10 failed logins per account and network address in 15 minutes, counted in the database | `test_security.py` |
+| An assistant's token used for more than ordering | Only a browser login can make or revoke tokens. An assistant's token cannot change the diet or allergies | `test_security.py` |
+| Scripts from elsewhere in the page | A content policy allows only files from this site, and no other site may call the account routes | `test_security.py` |
 
 Limits stated in chat can only tighten the profile. Nothing said in chat can relax it.
 
@@ -89,6 +92,7 @@ Limits stated in chat can only tighten the profile. Nothing said in chat can rel
 | `orders`, `order_items` | Prices and address as they were when ordered |
 | `conversations` | Chat history, pending preview, limits stated in chat |
 | `group_links`, `group_items` | One share link per host, stored as a hash, and who added what |
+| `login_attempts` | Failed logins of the last 15 minutes, as hashes |
 
 Web sessions use an HTTP-only cookie that `/mcp` does not accept. MCP tokens can be revoked one by one.
 
@@ -116,7 +120,7 @@ emptied or moved to another restaurant.
 | The total is the sum of item prices | The dataset has no fees, and limits such as "under ₹300" stay exact |
 | `is_open` decides, `open_hours` is only shown | The dataset README defines `is_open` as the rule |
 | Delivery only within a city | Restaurants in other cities would take days to arrive |
-| The profile budget warns, a stated limit blocks | "10 biryanis for the office" should reach the ₹2,000 question even with a ₹400 budget |
+| Above the profile budget Genie says so, a stated limit blocks | "10 biryanis for the office" should reach the ₹2,000 question even with a ₹400 budget, and "chicken biryani for two" often costs more than the usual budget |
 | Restaurant names do not count as food | "Biryani Hub 96" sells seafood, so a search for biryani must not match it |
 | Stateless MCP with JSON responses | Any server instance can answer any request |
 | Genie calls `/mcp` inside the process | It uses the real protocol, token checks and schemas, without a network round trip |
