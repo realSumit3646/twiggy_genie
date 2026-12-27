@@ -1,7 +1,16 @@
 """What tokens may do, limits on guessing and chatting, odd input, and response headers."""
 
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
 import httpx2
 import pytest
+from sqlalchemy import inspect, update
+
+from backend.app import group
+from backend.app.db import SessionLocal, engine, utcnow
+from backend.app.models import LoginAttempt
 
 from .conftest import mcp_status
 from .test_accounts import new_account
@@ -39,3 +48,45 @@ def test_an_evaluation_token_may_change_its_profile_but_not_make_tokens(person):
     who = person()
     assert who.http.patch("/api/me", json={"budget": 700}).json()["budget"] == 700
     assert who.http.post("/api/me/tokens", json={}).status_code == 403
+
+
+@pytest.fixture
+def log_in(member):
+    """log_in(password, address) returns the status. Each test gets its own network addresses."""
+    network = uuid.uuid4().hex
+
+    def go(password="correct horse", address="home", email=None):
+        return member.post("/api/auth/login", json={"email": email or member.account["email"], "password": password},
+                           headers={"X-Real-IP": f"{network} {address}"}).status_code
+
+    return go
+
+
+def test_guessing_is_stopped_without_locking_the_owner_out(log_in):
+    assert [log_in("a guess", "thief") for _ in range(12)] == [401] * 10 + [429] * 2
+    assert log_in(address="thief") == 429  # even the right password, or the limit would confirm a guess
+    assert log_in(address="home") == 200
+    with SessionLocal() as db:
+        db.execute(update(LoginAttempt).values(at=utcnow() - timedelta(minutes=16)))
+        db.commit()
+    assert log_in(address="thief") == 200
+
+
+def test_parallel_guesses_do_not_slip_under_the_limit(log_in):
+    with ThreadPoolExecutor(20) as pool:
+        results = list(pool.map(lambda _: log_in("a guess", "thief"), range(30)))
+    assert results.count(401) <= 10 and results.count(429) >= 20
+
+
+def test_typos_are_forgotten_after_a_login_and_one_address_cannot_try_many_accounts(log_in, monkeypatch):
+    for _ in range(4):
+        assert [log_in("typo") for _ in range(4)] == [401] * 4 and log_in() == 200
+    monkeypatch.setattr("backend.app.security.PER_ADDRESS", 20)
+    results = [log_in("a guess", "thief", f"{n}@example.com") for n in range(22)]
+    assert results == [401] * 20 + [429] * 2
+
+
+def test_newer_tables_are_added_to_a_database_that_is_already_seeded(base_url):
+    LoginAttempt.__table__.drop(engine)
+    group.create_tables()
+    assert "login_attempts" in inspect(engine).get_table_names()

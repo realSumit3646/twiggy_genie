@@ -16,8 +16,10 @@ from ..guardrails import ALLERGENS, DIETS, normalize_allergens, normalize_diet
 from ..models import AuthToken, Restaurant, User
 from ..security import (
     SESSION_COOKIE,
+    count_login,
     current_user,
     find_token,
+    forgive,
     hash_password,
     issue_token,
     raw_token,
@@ -139,10 +141,12 @@ def signup(body: Signup, response: Response, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/login", response_model=UserOut)
-def login(body: Login, response: Response, db: Session = Depends(get_db)):
+def login(body: Login, request: Request, response: Response, db: Session = Depends(get_db)):
+    tries = count_login(db, request, body.email)
     user = db.scalar(select(User).where(User.email == body.email))
     if not verify_password(body.password, user.password_hash if user else None):
         raise HTTPException(401, "Wrong email or password.")
+    forgive(db, tries)
     _start_session(db, response, user)
     return user
 

@@ -46,6 +46,16 @@ class AuthToken(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class LoginAttempt(Base):
+    """Logins that have not succeeded. In the database, because each serverless instance has its own memory."""
+
+    __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), index=True)  # a hash, so no email or address is stored
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Restaurant(Base):
     __tablename__ = "restaurants"
 

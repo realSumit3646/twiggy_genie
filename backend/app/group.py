@@ -20,7 +20,7 @@ from . import commerce, schemas
 from .config import get_settings
 from .db import Base, SessionLocal, engine, utcnow
 from .guardrails import Rules, unverifiable, violations
-from .models import Cart, Dish, GroupItem, GroupLink, User
+from .models import Cart, Dish, GroupItem, GroupLink, LoginAttempt, User
 
 LINK_LIFETIME = timedelta(hours=3)
 MAX_PER_REQUEST = 10
@@ -74,11 +74,11 @@ class HostView(BaseModel):
 
 
 def create_tables() -> None:
-    """Adds these two tables to a database that was set up before group orders existed."""
+    """Adds the tables that a database set up by an earlier version does not have yet."""
     try:
-        Base.metadata.create_all(engine, tables=[GroupLink.__table__, GroupItem.__table__])
+        Base.metadata.create_all(engine, tables=[t.__table__ for t in (GroupLink, GroupItem, LoginAttempt)])
     except DBAPIError as exc:  # another instance is creating them at the same moment
-        log.warning("Group order tables were not created here: %s", exc)
+        log.warning("Newer tables were not created here: %s", exc)
 
 
 # --------------------------------------------------------------------------- keeping links honest
