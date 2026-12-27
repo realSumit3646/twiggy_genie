@@ -505,7 +505,7 @@ class Turn:
         cleared = set(intent.cleared_allergens(text))
         limits["allergens"] = sorted((set(limits["allergens"]) | set(intent.stated_allergens(text))) - cleared)
         limits["diet"] = intent.stated_diet(text) or limits["diet"]
-        if (amount := intent.parse_limit(text)) is not None:
+        if (amount := intent.parse_limit(text, limits["max_total"])) is not None:
             limits["max_total"] = amount
         elif intent.lifts_limit(text) or (self.state["over_limit"] and intent.is_affirmative(text)):
             limits["max_total"] = None
@@ -534,8 +534,11 @@ class Turn:
             if limits["diet"]:
                 args["veg_only"] = True
         if name == "preview_order":
-            # A limit the user never stated would block good orders, so the model cannot invent one.
-            args.pop("max_total", None)
+            # A limit the user never stated would block good orders, so the model cannot invent one. It may only pass on
+            # an amount from this message, for wordings that intent.py does not know.
+            passed_on = args.pop("max_total", None)
+            if not limits["max_total"] and passed_on in intent.rupee_numbers(self.message) - {0}:
+                limits["max_total"] = int(passed_on)
             if limits["max_total"]:
                 args["max_total"] = limits["max_total"]
         if name == "add_to_cart" and limits["diet"] and self.profile["diet"] not in ("jain", limits["diet"]):

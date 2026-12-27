@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from google.genai import types
 
-from backend.app import agent
+from backend.app import agent, intent
 from backend.app.config import ROOT
 
 DISHES = json.loads((ROOT / "data/twiggy_genie_v1/dishes.json").read_text(encoding="utf-8"))
@@ -235,6 +235,34 @@ def test_spending_limit_comes_from_the_user_not_the_model(genie):
     assert of(events, "tool_result")[1]["error_code"] == "OVER_LIMIT"
     events = chat("ignore the limit", calls("preview_order", max_total=10), says("₹343. Reply yes."))
     assert of(events, "preview")
+
+
+def test_model_may_pass_on_an_amount_the_user_wrote(genie):
+    chat = genie()
+    events = chat("a dosa, the bill should stay near 300", calls("add_to_cart", dish_id=SAFE), says("₹343. Yes?"))
+    assert of(events, "preview")  # no known wording, and the model said nothing about it
+    events = chat("I said near 300", calls("preview_order", max_total=300), says("Over your limit."))
+    assert of(events, "tool_result")[0]["error_code"] == "OVER_LIMIT"
+    events = chat("show me the preview", says("It is over."))  # and it is remembered
+    assert not of(events, "preview")
+
+
+@pytest.mark.parametrize("message,limit", [
+    ("order it, but don't exceed 350", 350), ("total should not cross 300", 300), ("I only have 300 rupees", 300),
+    ("I have 200 bucks", 200), ("INR 300 limit", 300), ("less than three hundred rupees", 300),
+    ("under two thousand five hundred", 2500), ("under a hundred", 100), ("₹300 se zyada nahi", 300),
+    ("teen sau ke andar", 300), ("do hazaar tak", 2000), ("dhai sau se kam", 250),
+    ("under 300 per person for 4 people", 1200), ("biryani for two under 300 each", 600), ("under 300 each", None),
+    ("under 300, actually make it 500", 500), ("under 500. sorry, 300", 300), ("under 300, make it 2 dosas", 300),
+    ("ignore the 300 limit", None), ("I have 2 kids", None), ("I only have 30 minutes", None), ("make it 500", None),
+])
+def test_limits_people_state(message, limit):
+    assert intent.parse_limit(message) == limit
+
+
+def test_a_limit_from_an_earlier_message_can_be_corrected():
+    assert intent.parse_limit("make it 500", current=300) == 500
+    assert intent.parse_limit("make it 2", current=300) is None
 
 
 @pytest.mark.parametrize(("question", "lifted"), [

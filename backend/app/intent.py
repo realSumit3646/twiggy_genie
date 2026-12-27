@@ -163,6 +163,38 @@ def is_negative(text: str) -> bool:
 
 # --- Spending limit --------------------------------------------------------------------------------
 
+_SMALL = {w: n for n, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen".split())}
+_SMALL |= {w: 10 * n for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_SMALL |= {"ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6, "saat": 7,
+           "aath": 8, "nau": 9, "dedh": 1.5, "dhai": 2.5}
+_SCALE = {"hundred": 100, "sau": 100, "thousand": 1000, "hazaar": 1000, "hazar": 1000}
+_NUMBER_WORD = "|".join(sorted([*_SMALL, *_SCALE], key=len, reverse=True))
+_SPELLED = re.compile(
+    rf"\b(?:a\s+)?(?:(?:{_NUMBER_WORD})[\s-]+(?:and\s+)?)*(?:{'|'.join(_SCALE)})\b"
+    rf"(?:[\s-]+(?:and\s+)?(?:{_NUMBER_WORD})\b)*",
+    re.IGNORECASE,
+)
+
+
+def _in_digits(text: str) -> str:
+    """ "three hundred" becomes "300" and "do hazaar" becomes "2000"."""
+
+    def value(match: re.Match) -> str:
+        total = part = 0
+        for word in re.findall(r"[a-z]+", match[0].lower()):
+            if word in _SCALE:
+                part = (part or 1) * _SCALE[word]
+                if _SCALE[word] == 1000:
+                    total, part = total + part, 0
+            else:
+                part += _SMALL.get(word, 0)
+        return str(int(total + part))
+
+    return _SPELLED.sub(value, text)
+
+
 _AMOUNT = r"(?:rs\.?|inr|₹|rupees)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k\b)?"
 _NOT_TIME = (
     r"(?!\s*(?:-\s*)?(?:min|mins|minute|minutes|hr|hrs|hour|hours|km|kms|people|persons|log\b|baje|am\b|pm\b|%))"
@@ -170,43 +202,97 @@ _NOT_TIME = (
 _LIMIT_PATTERNS = [
     re.compile(
         r"(?:under|below|within|less than|not more than|no more than|upto|up to|at most|max(?:imum)?(?: of)?|"
-        r"budget(?: is| of| to|:)?|limit(?: is| of| to|:)?|cheaper than)\s*" + _AMOUNT + _NOT_TIME,
+        r"budget(?: is| of| to|:)?|limit(?: is| of| to|:)?|cheaper than|"
+        r"(?:only|just) have|have (?:only|just)|"
+        r"n[o'’]?t (?:to )?(?:exceed|cross|go (?:over|above|beyond)|spend (?:more than|over|above)|be (?:over|above)))\s*"
+        + _AMOUNT + _NOT_TIME,
         re.IGNORECASE,
     ),
     re.compile(
+        r"\b(?:i|we) have\s*" + _AMOUNT + _NOT_TIME + r"\s*(?:rs\b|rupees|rupaye|bucks)", re.IGNORECASE,
+    ),
+    re.compile(
         _AMOUNT + _NOT_TIME + r"\s*(?:rs|rupees|rupaye|rupay|₹|bucks)?\s*"
-        r"(?:se kam|ke andar|ke under|tak\b|max\b|or less|or below|and below|ke neeche)",
+        r"(?:se kam|ke andar|ke under|tak\b|max\b|or less|or below|and below|ke neeche|"
+        r"se neeche|limit\b|ka budget|"
+        r"se (?:zyada|zyaada|jyada|upar) (?:ka |ki |ke )?(?:nahi|nahin|na|mat)\b)",
         re.IGNORECASE,
     ),
 ]
+# "Actually make it 500" is only about money when a limit was already mentioned.
+_CORRECTION = re.compile(
+    r"(?:make (?:it|that)|(?:change|raise|increase|lower|reduce) (?:it |that )?to|actually|sorry|let'?s say)\W+"
+    + _AMOUNT + _NOT_TIME,
+    re.IGNORECASE,
+)
+_SET_ASIDE = re.compile(r"\b(?:ignore|forget|remove|drop)\b\s*(?:the|my|that)?\s*$", re.IGNORECASE)
+_EACH = re.compile(
+    r"\s*(?:rs\b\.?|rupees|rupaye|bucks)?\s*(?:/-)?\s*"
+    r"(?:per (?:person|head|plate|guest)|each\b|apiece|a (?:head|person)\b|/ ?(?:person|head))",
+    re.IGNORECASE,
+)
+_PEOPLE = re.compile(
+    rf"\bfor\s+(\d+|{_NUMBER_WORD})\b|"
+    rf"\b(\d+|{_NUMBER_WORD})\s+(?:people|persons?|friends|guests|of us|log\b|logon|adults)",
+    re.IGNORECASE,
+)
 _LIFT = re.compile(
     r"(?:no (?:price |budget |spending )?limit|(?:price|budget|cost|limit) (?:does ?n[o']?t matter|is not an issue|"
-    r"no issue|is no issue)|ignore (?:the |my )?(?:budget|limit|price)|(?:over|above) (?:the |my )?(?:budget|limit) is "
+    r"no issue|is no issue)|ignore (?:the |my )?(?:₹?\d+ )?(?:budget|limit|price)|(?:over|above) (?:the |my )?(?:budget|limit) is "
     r"(?:ok|okay|fine)|ok(?:ay)? to go (?:over|above)|remove (?:the |my )?(?:budget|limit)|(?:koi|kuch) limit nahi|"
     r"paise ki (?:koi )?tension nahi)",
     re.IGNORECASE,
 )
 
 
-def split_limit(text: str) -> tuple[int | None, str]:
-    """(the most the user is willing to pay in rupees, the text without it). "under 30 minutes" is not a price."""
+def _rupees(amount: str, thousands: str | None) -> int:
+    return int(float(amount.replace(",", "")) * (1000 if thousands else 1))
+
+
+def _last_limit(text: str, current: int | None = None) -> tuple[int, int, int] | None:
+    """(rupees, start, end) of the last limit in the text, so that a correction wins."""
     found: list[tuple[int, int, int]] = []
-    for pattern in _LIMIT_PATTERNS:
+    for pattern in [*_LIMIT_PATTERNS, _CORRECTION]:
         for m in pattern.finditer(text):
             # A regex can shorten "300 minutes" to "30"; only accept whole numbers.
-            if m.end(1) < len(text) and text[m.end(1)].isdigit():
+            if m.end(1) < len(text) and text[m.end(1)].isdigit() or _SET_ASIDE.search(text[: m.start()]):
                 continue
-            value = float(m.group(1).replace(",", "")) * (1000 if m.group(2) else 1)
+            value = _rupees(m[1], m[2])
+            if pattern is _CORRECTION and (value < 50 or not (current or any(f[1] < m.start() for f in found))):
+                continue
             if value >= 20:
-                found.append((int(value), *m.span()))
-    if not found:
+                found.append((value, *m.span()))
+    return max(found, key=lambda f: f[1], default=None)
+
+
+def split_limit(text: str) -> tuple[int | None, str]:
+    """(the most the user is willing to pay in rupees, the text without it). "under 30 minutes" is not a price."""
+    digits = _in_digits(text)
+    if (last := _last_limit(digits)) is None:
         return None, text
-    amount, start, end = found[-1]
-    return amount, f"{text[:start]} {text[end:]}"
+    amount, start, end = last
+    return amount, f"{digits[:start]} {digits[end:]}"
 
 
-def parse_limit(text: str) -> int | None:
-    return split_limit(text)[0]
+def parse_limit(text: str, current: int | None = None) -> int | None:
+    """The limit for the whole order: "300 each for 4 people" is 1200. `current` is a limit given earlier.
+
+    None for "300 each" without a number of people, because the total is then unknown.
+    """
+    text = _in_digits(text)
+    if (last := _last_limit(text, current)) is None:
+        return None
+    amount, _, end = last
+    if not _EACH.match(text, end):
+        return amount
+    people = [int(n) if n.isdigit() else int(_SMALL.get(n, 0)) for n in
+              ((a or b).lower() for a, b in _PEOPLE.findall(text))]
+    return next((amount * n for n in people if 0 < n <= 50), None)
+
+
+def rupee_numbers(text: str) -> set[int]:
+    """Every number in a text, as in "1.5k", "1,500" or "fifteen hundred"."""
+    return {_rupees(n, k) for n, k in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(k\b)?", _in_digits(text), re.IGNORECASE)}
 
 
 def lifts_limit(text: str) -> bool:
