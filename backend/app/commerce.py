@@ -7,20 +7,21 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
 from pydantic import Field
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from . import intent
 from . import schemas as s
 from .config import get_settings
-from .db import utcnow
+from .db import SessionLocal, utcnow
 from .geo import distance_km, travel_minutes
 from .guardrails import Rules, normalize_allergens, safe_description, unverifiable, violations
 from .models import Cart, CartItem, Confirmation, Dish, Order, OrderItem, Restaurant, User
@@ -433,7 +434,28 @@ def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = Fal
 # --------------------------------------------------------------------------- cart
 
 
+# SQLite, used for tests and local runs, ignores FOR UPDATE. One lock per user does the same job inside its one process.
+_sqlite_locks: dict[str, threading.Lock] = {}
+
+
+def _lock_on_sqlite(db: Session, user: User) -> None:
+    if db.get_bind().dialect.name != "sqlite" or "cart_lock" in db.info:
+        return
+    lock = _sqlite_locks.setdefault(user.id, threading.Lock())
+    if not lock.acquire(timeout=15):
+        raise CommerceError("BUSY", "Another change to this cart is still running. Please try again.", 503)
+    db.info["cart_lock"] = lock
+
+
+@event.listens_for(SessionLocal, "after_transaction_end")
+def _unlock_on_sqlite(session: Session, transaction) -> None:
+    if transaction.parent is None and (lock := session.info.pop("cart_lock", None)):
+        lock.release()
+
+
 def _cart(db: Session, user: User, lock: bool = False) -> Cart:
+    if lock:
+        _lock_on_sqlite(db, user)
     stmt = (
         select(Cart).where(Cart.user_id == user.id)
         .options(selectinload(Cart.items).joinedload(CartItem.dish))
@@ -501,6 +523,7 @@ def add_to_cart(
     exclude_allergens: list[str] | None = None,
 ) -> s.CartOut:
     _check_quantity(quantity, 1)
+    _lock_on_sqlite(db, user)  # before anything is written, so two requests cannot wait for each other
     d = db.get(Dish, dish_id.strip().upper(), options=[joinedload(Dish.restaurant)])
     if d is None:
         raise CommerceError(
@@ -572,6 +595,11 @@ def _checked_cart(db: Session, user: User, extra_allergens: list[str] | None = N
     if not cart.items:
         raise CommerceError("CART_EMPTY", "The cart is empty. Add a dish first.")
     r = db.get(Restaurant, cart.restaurant_id, populate_existing=True)
+    if strays := [i for i in cart.items if i.dish.restaurant_id != cart.restaurant_id]:
+        names = ", ".join(f"{i.dish.name} ({i.dish_id})" for i in strays)
+        raise CommerceError(
+            "DIFFERENT_RESTAURANT", f"One order comes from one restaurant, and {names} is not from {r.name}. Set it to 0 "
+            "with update_cart_item, then preview again.")
     rules = rules_for(user, extra_allergens)
     for item in cart.items:
         _check_orderable(user, r, item.dish, rules)

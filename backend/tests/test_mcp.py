@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import update
 
 from backend.app.db import SessionLocal, utcnow
-from backend.app.models import Confirmation, Order
+from backend.app.models import CartItem, Confirmation, Order
 
 from .conftest import mcp_status
 from .test_rules import DISHES, RESTAURANTS
@@ -340,6 +340,41 @@ def test_spending_limit_is_enforced(person):
     me.ok("add_to_cart", dish_id="D0001")
     assert "OVER_LIMIT" in me.refused("preview_order", max_total=300)
     assert me.ok("preview_order", max_total=343)["total"] == 343
+
+
+# ------------------------------------------------------------------ many requests at once
+
+
+def test_parallel_adds_are_all_counted(person):
+    me = person()
+    add = {"dish_id": "D0001", "quantity": 1}
+    with ThreadPoolExecutor(12) as pool:
+        codes = list(pool.map(lambda _: me.http.post("/api/cart/items", json=add).status_code, range(24)))
+    assert codes == [200] * 24 and me.ok("view_cart")["item_count"] == 24
+
+
+def test_parallel_switches_never_mix_two_restaurants(person):
+    me = person()
+    other = next(i for i, r in RESTAURANTS.items() if r["city"] == "Bengaluru" and r["is_open"] and i != "R001")
+    adds = [{"dish_id": d, "quantity": 1, "replace_cart": True} for d in ("D0001", dish(other))] * 8
+    with ThreadPoolExecutor(12) as pool:
+        codes = list(pool.map(lambda add: me.http.post("/api/cart/items", json=add).status_code, adds))
+    cart = me.ok("view_cart")
+    assert codes == [200] * 16 and {DISHES[i["dish_id"]]["restaurant_id"] for i in cart["items"]} == {cart["restaurant_id"]}
+
+
+def test_a_cart_with_two_restaurants_is_never_ordered(person):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0001")
+    confirmation_id = me.ok("preview_order")["confirmation_id"]
+    other = dish(next(i for i, r in RESTAURANTS.items() if r["city"] == "Bengaluru" and r["is_open"] and i != "R001"))
+    with SessionLocal() as db:
+        db.add(CartItem(user_id=me.http.get("/api/me").json()["id"], dish_id=other, quantity=1))
+        db.commit()
+    assert "DIFFERENT_RESTAURANT" in me.refused("preview_order")
+    assert "DIFFERENT_RESTAURANT" in me.refused("place_order", confirmation_id=confirmation_id)
+    me.ok("update_cart_item", dish_id=other, quantity=0)
+    assert me.ok("preview_order")["total"] == 343
 
 
 # ------------------------------------------------------------------ isolation and lifecycle
