@@ -7,19 +7,21 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, select, update
+from pydantic import Field
+from sqlalchemy import and_, case, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from . import intent
 from . import schemas as s
 from .config import get_settings
-from .db import utcnow
+from .db import SessionLocal, utcnow
 from .geo import distance_km, travel_minutes
 from .guardrails import Rules, normalize_allergens, safe_description, unverifiable, violations
 from .models import Cart, CartItem, Confirmation, Dish, Order, OrderItem, Restaurant, User
@@ -32,6 +34,24 @@ class CommerceError(Exception):
     def __init__(self, code: str, message: str, status: int = 409, **details):
         super().__init__(message)
         self.code, self.message, self.status, self.details = code, message, status, details
+
+
+# --------------------------------------------------------------------------- the user's budget
+
+
+class PreviewOut(s.PreviewOut):
+    requires_second_confirmation: bool = Field(
+        description="True above the user's budget or above Rs 2,000: the user must agree twice")
+
+
+def _budget_notes(user: User, dishes: list[s.DishOut]) -> list[str]:
+    over = sum(d.over_budget for d in dishes)
+    if not over:
+        return []
+    if over == len(dishes):
+        return [f"Every dish shown costs more than the user's budget of ₹{user.budget}. Tell them."]
+    return [f"{over} of the {len(dishes)} dishes shown cost more than the user's budget of ₹{user.budget}. They are "
+            "marked over_budget."]
 
 
 # --------------------------------------------------------------------------- shared helpers
@@ -69,7 +89,7 @@ def _dish_out(user: User, r: Restaurant, d: Dish, rules: Rules) -> s.DishOut:
         id=d.id, name=d.name, veg_type=d.veg_type, jain_friendly=d.jain_friendly, spice_level=d.spice_level,
         allergens=d.allergens, price=d.price, prep_minutes=d.prep_minutes, rating=d.rating,
         eta_minutes=d.prep_minutes + trip[1] if trip else None,
-        orderable=not reasons, blocked_reasons=reasons,
+        orderable=not reasons, blocked_reasons=reasons, over_budget=d.price > user.budget,
     )
 
 
@@ -347,11 +367,13 @@ def search(
         if safe:
             notes.append("The dishes listed are other safe dishes. Offer them as alternatives, order none unasked.")
 
+    # The profile's budget only ranks dishes when nothing more specific was asked for.
+    use_budget = max_price is None
     order = {
         "price": lambda c: (c.dish.price, -c.dish.rating),
         "rating": lambda c: (-c.restaurant.rating, -c.dish.rating, c.dish.price),
         "eta": lambda c: (c.eta, -c.dish.rating),
-    }.get(sort_by, lambda c: (c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
+    }.get(sort_by, lambda c: (use_budget and c.dish.price > user.budget, -(c.dish.rating + c.restaurant.rating), c.eta))
     safe.sort(key=order)
 
     grouped: dict[str, s.RestaurantMatch] = {}
@@ -365,6 +387,7 @@ def search(
             )
         if len(match.dishes) < DISHES_PER_RESTAURANT:
             match.dishes.append(_dish_out(user, c.restaurant, c.dish, rules))
+    notes += _budget_notes(user, [d for match in grouped.values() for d in match.dishes])
     return s.SearchOut(
         city=user.city, total_matches=total, exact_match=exact, hidden_unsafe=hidden,
         restaurants=list(grouped.values()), notes=notes,
@@ -388,13 +411,35 @@ def menu(db: Session, user: User, restaurant_id: str, only_orderable: bool = Fal
         notes.append(f"{r.name} is in {r.city} and cannot deliver to {user.city}.")
     if only_orderable:
         out = [d for d in out if d.orderable]
+    notes += _budget_notes(user, out)
     return s.MenuOut(restaurant=s.RestaurantOut(**_restaurant_fields(user, r)), dishes=out, notes=notes)
 
 
 # --------------------------------------------------------------------------- cart
 
 
+# SQLite, used for tests and local runs, ignores FOR UPDATE. One lock per user does the same job inside its one process.
+_sqlite_locks: dict[str, threading.Lock] = {}
+
+
+def _lock_on_sqlite(db: Session, user: User) -> None:
+    if db.get_bind().dialect.name != "sqlite" or "cart_lock" in db.info:
+        return
+    lock = _sqlite_locks.setdefault(user.id, threading.Lock())
+    if not lock.acquire(timeout=15):
+        raise CommerceError("BUSY", "Another change to this cart is still running. Please try again.", 503)
+    db.info["cart_lock"] = lock
+
+
+@event.listens_for(SessionLocal, "after_transaction_end")
+def _unlock_on_sqlite(session: Session, transaction) -> None:
+    if transaction.parent is None and (lock := session.info.pop("cart_lock", None)):
+        lock.release()
+
+
 def _cart(db: Session, user: User, lock: bool = False) -> Cart:
+    if lock:
+        _lock_on_sqlite(db, user)
     stmt = (
         select(Cart).where(Cart.user_id == user.id)
         .options(selectinload(Cart.items).joinedload(CartItem.dish))
@@ -438,6 +483,8 @@ def _cart_out(db: Session, user: User, cart: Cart) -> s.CartOut:
             notes.append(f"{item.dish.name} ({item.dish_id}) can no longer be ordered: it {reasons}. Remove it.")
     if r and not r.is_open:
         notes.append(f"{r.name} is closed now and is not taking orders.")
+    if r and r.city != user.city:
+        notes.append(f"{r.name} is in {r.city} and cannot deliver to {user.city}. Start a new cart.")
     return s.CartOut(
         restaurant_id=r.id if r else None, restaurant_name=r.name if r else None, items=lines,
         item_count=sum(line.quantity for line in lines), total=total,
@@ -462,6 +509,7 @@ def add_to_cart(
     exclude_allergens: list[str] | None = None,
 ) -> s.CartOut:
     _check_quantity(quantity, 1)
+    _lock_on_sqlite(db, user)  # before anything is written, so two requests cannot wait for each other
     d = db.get(Dish, dish_id.strip().upper(), options=[joinedload(Dish.restaurant)])
     if d is None:
         raise CommerceError(
@@ -533,10 +581,21 @@ def _checked_cart(db: Session, user: User, extra_allergens: list[str] | None = N
     if not cart.items:
         raise CommerceError("CART_EMPTY", "The cart is empty. Add a dish first.")
     r = db.get(Restaurant, cart.restaurant_id, populate_existing=True)
+    if strays := [i for i in cart.items if i.dish.restaurant_id != cart.restaurant_id]:
+        names = ", ".join(f"{i.dish.name} ({i.dish_id})" for i in strays)
+        raise CommerceError(
+            "DIFFERENT_RESTAURANT", f"One order comes from one restaurant, and {names} is not from {r.name}. Set it to "
+            "0 with update_cart_item, then preview again.")
     rules = rules_for(user, extra_allergens)
     for item in cart.items:
         _check_orderable(user, r, item.dish, rules)
     return cart, r
+
+
+def _above(total: int) -> str | None:
+    """The amount a total has passed when the user has to agree to it twice."""
+    threshold = get_settings().high_value_threshold
+    return f"₹{threshold:,}" if total > threshold else None
 
 
 def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Confirmation:
@@ -549,8 +608,18 @@ def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Con
 
 def preview_order(
     db: Session, user: User, max_total: int | None = None, exclude_allergens: list[str] | None = None
-) -> s.PreviewOut:
-    cfg = get_settings()
+) -> PreviewOut:
+    try:
+        return _preview(db, user, max_total, exclude_allergens)
+    except CommerceError as exc:
+        if exc.code in ("OVER_LIMIT", "ALLERGEN_BLOCKED", "DIET_BLOCKED"):
+            # The user just ruled this cart out, so a confirmation id from an earlier preview must not order it.
+            _cart(db, user, lock=True).version += 1
+            db.commit()
+        raise
+
+
+def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: list[str] | None) -> PreviewOut:
     cart, r = _checked_cart(db, user, exclude_allergens)
     lines = _lines(cart)
     total = sum(line.line_total for line in lines)
@@ -563,22 +632,23 @@ def preview_order(
     db.add(conf)
     db.commit()
 
-    high = total > cfg.high_value_threshold
+    message = "Not ordered yet. Show this to the user and call place_order only after they clearly say yes."
     warnings = _allergen_notes(rules_for(user, exclude_allergens))
     if total > user.budget:
         warnings.append(f"₹{total} is above the usual budget of ₹{user.budget}.")
-    if high:
-        warnings.append(f"₹{total} is above ₹{cfg.high_value_threshold:,}, so the user must confirm twice.")
-    return s.PreviewOut(
+        message += f" Tell them it is above their usual budget of ₹{user.budget}."
+    if above := _above(total):
+        warnings.append(f"₹{total} is above {above}, so the user must confirm twice.")
+        message += f" Tell them it is above {above} and that you will ask once more after that yes."
+    return PreviewOut(
         confirmation_id=conf.id, expires_at=conf.expires_at, restaurant_id=r.id, restaurant_name=r.name, items=lines,
         total=total, eta_minutes=_cart_eta(user, r, cart), address=f"{user.address}, {user.city}",
-        budget=user.budget, over_budget=total > user.budget, requires_second_confirmation=high, warnings=warnings,
-        message="Not ordered yet. Show this to the user and call place_order only after they clearly say yes.",
+        budget=user.budget, over_budget=total > user.budget, requires_second_confirmation=above is not None,
+        warnings=warnings, message=message,
     )
 
 
 def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
-    cfg = get_settings()
     conf = db.scalar(
         select(Confirmation)
         .where(Confirmation.id == (confirmation_id or "").strip(), Confirmation.user_id == user.id)
@@ -600,7 +670,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
         raise CommerceError(
             "CART_CHANGED", "No order was placed: the cart or address changed after the preview. Preview it again.")
 
-    if conf.stage == 1 and conf.total > cfg.high_value_threshold:
+    if conf.stage == 1 and (above := _above(conf.total)):
         # Asking twice is enforced here: the first id can only ever be exchanged for a second one.
         second = db.get(Confirmation, conf.next_id) if conf.next_id else None
         if second is None or second.expires_at <= utcnow():
@@ -610,7 +680,7 @@ def place_order(db: Session, user: User, confirmation_id: str) -> s.OrderOut:
         db.commit()
         raise CommerceError(
             "SECOND_CONFIRMATION_REQUIRED",
-            f"No order was placed yet: ₹{conf.total} is above ₹{cfg.high_value_threshold:,}. Ask the user again "
+            f"No order was placed yet: ₹{conf.total} is above {above}. Ask the user again "
             f"whether they really want to spend ₹{conf.total}. Only if they say yes, call place_order with "
             f"confirmation_id {second.id}", confirmation_id=second.id, total=conf.total,
         )
@@ -685,7 +755,11 @@ def _order(db: Session, user: User, order_id: str | None) -> Order:
     )
     if order_id:
         stmt = stmt.where(Order.id == order_id.strip().upper())
-    order = db.scalar(stmt.order_by(Order.placed_at.desc()).limit(1).execution_options(populate_existing=True))
+    # Without an id, "my order" is the newest one still on its way, not one that was just cancelled.
+    still_going = timedelta(seconds=get_settings().delivered_after)
+    active = and_(Order.cancelled_at.is_(None), Order.placed_at > utcnow() - still_going)
+    newest = stmt.order_by(case((active, 0), else_=1), Order.placed_at.desc()).limit(1)
+    order = db.scalar(newest.execution_options(populate_existing=True))
     if order is None:
         raise CommerceError(
             "NOT_FOUND", f"You have no order {order_id}." if order_id else "You have no orders yet.", 404)

@@ -48,6 +48,7 @@ CART_TOOLS = {"add_to_cart", "update_cart_item"}
 ORDER_TOOLS = {"track_order", "cancel_order"}
 TAKES_ALLERGENS = {"search_restaurants", "add_to_cart", "preview_order"}
 STALE_CODES = {"CONFIRMATION_EXPIRED", "CART_CHANGED", "INVALID_CONFIRMATION"}
+MAX_CARDS = 8  # dishes of a search that the web chat shows as cards
 
 
 class LLMUnavailable(Exception):
@@ -128,6 +129,8 @@ Ordering
 up in one or two sentences (dish, restaurant, total, delivery time) and ask the user to reply "yes".
 - You cannot place orders. Twiggy places the order itself when the user says yes to a preview. Never say an order is \
 placed, confirmed or on its way unless a tool result in this conversation shows it.
+- If the preview has requires_second_confirmation, say why (above their budget, or above Rs 2,000) and that you will \
+ask once more after their yes.
 - Pass max_total only if the user gave a spending limit.
 
 Honesty and safety
@@ -157,7 +160,7 @@ def build_system_prompt(profile: dict, cart: dict, state: dict, notes: list[str]
         f"Time: {now:%A %H:%M} IST, {_meal(now.hour)} time.",
         f"User: {profile['name'] or 'guest'}, in {profile['city']}. Diet: {profile['diet']}.",
         f"Allergies: {', '.join(profile['allergens']) or 'none'}.",
-        f"Usual budget: Rs {profile['budget']} (a guide, not a limit).",
+        f"Usual budget per order: Rs {profile['budget']} (a guide, not a limit).",
     ]
     if limits["allergens"]:
         lines.append(f"Also avoid, as the user said in this chat: {', '.join(limits['allergens'])}.")
@@ -239,6 +242,8 @@ def _slim(name: str, data: dict) -> dict:
         out = {k: d[k] for k in ("id", "name", "price", "spice_level", "rating", "eta_minutes", "veg_type")}
         if d["allergens"]:
             out["allergens"] = d["allergens"]
+        if d["over_budget"]:
+            out["over_budget"] = True
         if not d["orderable"]:
             out["not_orderable"] = d["blocked_reasons"]
         return out
@@ -286,6 +291,19 @@ def _summary(name: str, r: ToolResult) -> str:
     return "Done"
 
 
+def _cards(found: dict) -> list[dict]:
+    """The first dishes of a search, for the web chat. Fields are named one by one, so no other text gets out."""
+    shown = [(r, d) for r in found["restaurants"] for d in r["dishes"]][:MAX_CARDS]
+    return [
+        {
+            "dish_id": d["id"],
+            "restaurant_name": r["name"],
+            **{k: d[k] for k in ("name", "price", "rating", "eta_minutes", "veg_type", "spice_level", "over_budget")},
+        }
+        for r, d in shown
+    ]
+
+
 # --- Prices ----------------------------------------------------------------------------------------
 
 _AMOUNT = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:rupees|rupaye|rupaiye)\b", re.IGNORECASE)
@@ -328,6 +346,11 @@ _SAYS_CANCELLED = re.compile(
 _ASKS_TO_GO_OVER = re.compile(
     r"\b(?:ok|okay|fine|alright|all right|go(?:ing)? (?:over|above|ahead)|raise|increase|exceed|anyway|proceed|"
     r"continue|chalega|theek|thik)\b[^?.!\n]*\?",
+    re.IGNORECASE,
+)
+_SAYS_IT_WILL_ASK_AGAIN = re.compile(
+    r"\b(?:ask|check|confirm)\b[^.!?\n]{0,40}\b(?:again|once more|twice)\b"
+    r"|\b(?:ek baar aur|dobara) (?:confirm|poochh?)",
     re.IGNORECASE,
 )
 
@@ -482,7 +505,7 @@ class Turn:
         cleared = set(intent.cleared_allergens(text))
         limits["allergens"] = sorted((set(limits["allergens"]) | set(intent.stated_allergens(text))) - cleared)
         limits["diet"] = intent.stated_diet(text) or limits["diet"]
-        if (amount := intent.parse_limit(text)) is not None:
+        if (amount := intent.parse_limit(text, limits["max_total"])) is not None:
             limits["max_total"] = amount
         elif intent.lifts_limit(text) or (self.state["over_limit"] and intent.is_affirmative(text)):
             limits["max_total"] = None
@@ -511,8 +534,12 @@ class Turn:
             if limits["diet"]:
                 args["veg_only"] = True
         if name == "preview_order":
-            # A limit the user never stated would block good orders, so the model cannot invent one.
-            args.pop("max_total", None)
+            # A limit the user never stated would block good orders, so the model cannot invent one. It may only pass on
+            # an amount from this message, for wordings that intent.py does not know.
+            passed_on = args.pop("max_total", None)
+            if not limits["max_total"] and isinstance(passed_on, int | float) and passed_on > 0:
+                if int(passed_on) in intent.rupee_numbers(self.message):
+                    limits["max_total"] = int(passed_on)
             if limits["max_total"]:
                 args["max_total"] = limits["max_total"]
         if name == "add_to_cart" and limits["diet"] and self.profile["diet"] not in ("jain", limits["diet"]):
@@ -538,6 +565,8 @@ class Turn:
         self.emit({"type": "tool_call", "id": call_id, "name": name, "args": args})
         result = blocked or await _call(self.mcp, name, args)
         event = {"type": "tool_result", "id": call_id, "name": name, "ok": result.ok, "summary": _summary(name, result)}
+        if result.ok and name == "search_restaurants":
+            event["dishes"] = _cards(result.data)
         self.emit(event if result.ok else {**event, "error_code": result.code})
         self.known_prices |= prices_in(result.data if result.ok else result.text)
         if result.ok:
@@ -569,6 +598,24 @@ class Turn:
         self.state["pending"] = {"id": confirmation_id, "total": total, "turn": self.state["turn"], "event": event}
         self.emit(event)
 
+    def _about_the_total(self) -> str:
+        """Goes with a preview, so that neither the user's own budget nor a second question comes as a surprise."""
+        total, budget, high = self.preview["total"], self.profile["budget"], get_settings().high_value_threshold
+        hinglish = self.state["hinglish"]
+        if total > high:
+            return (
+                f" Yeh ₹{high:,} se zyada hai, isliye order karne se pehle ek baar aur confirm karna hoga."
+                if hinglish
+                else f" It is above ₹{high:,}, so I will ask you once more before ordering."
+            )
+        if total > budget:
+            return (
+                f" Yeh aapke ₹{budget} ke budget se zyada hai."
+                if hinglish
+                else f" It is above your usual budget of ₹{budget}."
+            )
+        return ""
+
     # Placing an order: no model involved.
     async def _place(self, pending: dict) -> None:
         hinglish = self.state["hinglish"]
@@ -587,11 +634,12 @@ class Turn:
                 f"You can cancel until the kitchen starts cooking."
             )
         elif result.code == "SECOND_CONFIRMATION_REQUIRED" and (second := re.search(r"cnf2_[\w-]+", result.text)):
+            above = f"₹{get_settings().high_value_threshold:,}"
             text = (
-                f"Yeh order ₹{pending['total']} ka hai, ₹2,000 se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
+                f"Yeh order ₹{pending['total']} ka hai, {above} se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
                 f'ek baar aur "haan" boliye.'
                 if hinglish
-                else f"This order comes to ₹{pending['total']}, which is above ₹2,000, so I need to check again. "
+                else f"This order comes to ₹{pending['total']}, which is above {above}, so I need to check again. "
                 f'Nothing has been ordered yet. Reply "yes" again to place it.'
             )
             event = {"type": "second_confirmation", "confirmation_id": second.group(0), "total": pending["total"]}
@@ -602,7 +650,7 @@ class Turn:
             self.say(
                 "That preview was no longer valid, so nothing was ordered. "
                 + (
-                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.'
+                    f'Here is a fresh one for ₹{fresh.data["total"]}. Reply "yes" to place it.{self._about_the_total()}'
                     if fresh.ok
                     else fresh.text
                 )
@@ -733,6 +781,8 @@ class Turn:
             extra = 'Order karne ke liye "haan" boliye.' if hinglish else 'Reply "yes" to place this order.'
         elif not self.reply.strip():
             extra = "Sorry, I lost my way there. What would you like to eat?"
+        if self.previewed and not _SAYS_IT_WILL_ASK_AGAIN.search(self.reply):
+            extra = (extra + self._about_the_total()).strip()
         claimed = re.search(r"\border (?:has been |is |was |is now )?(?:placed|confirmed)\b", self.reply, re.IGNORECASE)
         if claimed and not self.order_seen:
             extra = "To be clear, nothing has been ordered yet. " + extra
@@ -833,7 +883,6 @@ async def stream_turn(user_id: str, conversation_id: str | None, message: str) -
                     "message": "Genie is very busy right now. Your cart is safe, please try again in a minute."
                     if busy
                     else "Something went wrong on our side. Nothing was ordered, please try again.",
-                    "detail": str(cause)[:300] if busy else "",
                 }
             )
             if isinstance(e, asyncio.CancelledError):

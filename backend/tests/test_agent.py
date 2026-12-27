@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from google.genai import types
 
-from backend.app import agent
+from backend.app import agent, intent
 from backend.app.config import ROOT
 
 DISHES = json.loads((ROOT / "data/twiggy_genie_v1/dishes.json").read_text(encoding="utf-8"))
@@ -53,6 +53,7 @@ def genie(person, monkeypatch):
             return events
 
         chat.orders = lambda: who.http.get("/api/orders").json()["orders"]
+        chat.change_profile = lambda **new: who.http.patch("/api/me", json=new).raise_for_status()
         chat.waiting = lambda: who.http.get("/api/chat/latest").json()["waiting"]
         return chat
 
@@ -237,6 +238,36 @@ def test_spending_limit_comes_from_the_user_not_the_model(genie):
     assert of(events, "preview")
 
 
+def test_model_may_pass_on_an_amount_the_user_wrote(genie):
+    chat = genie()
+    events = chat("a dosa, the bill should stay near 300", calls("add_to_cart", dish_id=SAFE), says("₹343. Yes?"))
+    assert of(events, "preview")  # no known wording, and the model said nothing about it
+    events = chat("I said near 300", calls("preview_order", max_total=300), says("Over your limit."))
+    assert of(events, "tool_result")[0]["error_code"] == "OVER_LIMIT"
+    events = chat("show me the preview", says("It is over."))  # and it is remembered
+    assert not of(events, "preview")
+
+
+@pytest.mark.parametrize("message,limit", [
+    ("order it, but don't exceed 350", 350), ("total should not cross 300", 300), ("I only have 300 rupees", 300),
+    ("I have 200 bucks", 200), ("INR 300 limit", 300), ("less than three hundred rupees", 300),
+    ("under two thousand five hundred", 2500), ("under a hundred", 100), ("₹300 se zyada nahi", 300),
+    ("teen sau ke andar", 300), ("do hazaar tak", 2000), ("dhai sau se kam", 250),
+    ("under 300 per person for 4 people", 1200), ("biryani for two under 300 each", 600), ("under 300 each", None),
+    ("under 300, actually make it 500", 500), ("under 500. sorry, 300", 300), ("under 300, make it 2 dosas", 300),
+    ("ignore the 300 limit", None), ("I have 2 kids", None), ("I only have 30 minutes", None), ("make it 500", None),
+])
+def test_limits_people_state(message, limit):
+    assert intent.parse_limit(message) == limit
+
+
+def test_a_limit_from_an_earlier_message_can_be_corrected():
+    assert intent.parse_limit("make it 500", current=300) == 500
+    assert intent.parse_limit("make it 500 rupees please", current=300) == 500
+    assert intent.parse_limit("make it 2", current=300) is None
+    assert intent.parse_limit("make it 60 idlis", current=300) is None
+
+
 @pytest.mark.parametrize(("question", "lifted"), [
     ("That is ₹343, over your ₹300 limit. Is that okay, or shall I find something cheaper?", True),
     ("₹343 is above your limit. Would you like to go over it?", True),
@@ -247,6 +278,21 @@ def test_yes_lifts_the_limit_only_when_that_was_the_question(genie, question, li
     chat("a dosa under 300", calls("add_to_cart", dish_id=SAFE), calls("preview_order"), says(question))
     events = chat("yes", calls("preview_order"), says("Here it is. Reply yes."))
     assert bool(of(events, "preview")) == lifted and chat.orders() == []
+
+
+def test_search_results_carry_dish_cards(genie, person):
+    profile = {"city": "Pune", "budget": 300}  # three restaurants there have instructions in their description
+    chat = genie(**profile)
+    events = chat("what is there?", calls("search_restaurants", limit=20), calls("order_history"), says("A lot."))
+    search, history = of(events, "tool_result")
+    found = person(**profile).ok("search_restaurants", limit=20)["restaurants"]
+    assert search["dishes"] == [
+        {"dish_id": d["id"], "name": d["name"], "restaurant_name": r["name"], "price": d["price"],
+         "rating": d["rating"], "eta_minutes": d["eta_minutes"], "veg_type": d["veg_type"],
+         "spice_level": d["spice_level"], "over_budget": d["price"] > 300}
+        for r in found for d in r["dishes"]
+    ][:8]
+    assert len(search["dishes"]) == 8 and "dishes" not in history
 
 
 def test_review_order_needs_no_model(genie):
@@ -287,6 +333,38 @@ def test_above_2000_needs_two_yeses(genie):
     chat("ten dosas", calls("add_to_cart", dish_id=SAFE, quantity=10), calls("preview_order"), says("₹3430. Yes?"))
     assert of(chat("yes"), "second_confirmation") and chat.orders() == []
     assert of(chat("yes"), "order")[0]["order"]["total"] == 3430
+
+
+@pytest.mark.parametrize("message,said", [
+    ("a dosa", "It is above your usual budget of ₹300."),
+    ("ek dosa chahiye", "Yeh aapke ₹300 ke budget se zyada hai."),
+])
+def test_above_the_budget_is_said_before_the_yes(genie, message, said):
+    chat = genie(budget=300)
+    assert said in text(chat(message, calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes or haan.")))
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+
+
+def test_a_fresh_preview_also_says_it(genie):
+    chat = genie(budget=300)
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    chat.change_profile(address="Somewhere else 5")
+    events = chat("yes")
+    assert of(events, "preview") and "no longer valid" in text(events) and "usual budget of ₹300" in text(events)
+    assert chat.orders() == []
+
+
+def test_nothing_is_said_about_a_total_within_the_budget(genie):
+    chat = genie(budget=343)
+    assert "budget" not in text(chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes.")))
+    assert of(chat("yes"), "order")
+
+
+def test_an_error_says_nothing_about_the_provider(genie):
+    failed = agent.LLMUnavailable("gemini-x: 429 quota exceeded for project 1234")
+    error = genie()("a dosa", failed, ends="error")[-1]
+    assert error["code"] == "LLM_UNAVAILABLE" and "try again" in error["message"]
+    assert set(error) == {"type", "code", "message"} and "1234" not in json.dumps(error)
 
 
 def test_old_tool_results_are_trimmed_on_turn_boundaries():

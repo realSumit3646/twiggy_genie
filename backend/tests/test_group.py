@@ -154,7 +154,7 @@ def test_a_dish_cannot_go_past_the_cart_limit(party):
 
 
 def test_a_guest_change_cancels_the_hosts_confirmation(party):
-    p = party()
+    p = party(budget=1000)
     before = p.host.ok("preview_order")["confirmation_id"]
     p.add()
     assert "CART_CHANGED" in p.host.refused("place_order", confirmation_id=before)

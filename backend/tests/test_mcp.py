@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import update
 
 from backend.app.db import SessionLocal, utcnow
-from backend.app.models import Confirmation, Order
+from backend.app.models import CartItem, Confirmation, Order
 
 from .conftest import mcp_status
 from .test_rules import DISHES, RESTAURANTS
@@ -227,11 +227,171 @@ def test_above_2000_needs_a_second_yes(person):
     assert me.ok("place_order", confirmation_id=second)["total"] == 2058
 
 
+@pytest.mark.parametrize("ruled_out,code", [
+    ({"max_total": 300}, "OVER_LIMIT"),
+    ({"exclude_allergens": ["peanut"]}, "ALLERGEN_BLOCKED"),
+])
+def test_a_refused_preview_kills_earlier_confirmation_ids(person, ruled_out, code):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0010", quantity=2)  # Lemon Rice, with peanuts, Rs 456
+    earlier = [me.ok("preview_order")["confirmation_id"] for _ in range(2)]
+    assert code in me.refused("preview_order", **ruled_out)
+    for confirmation_id in earlier:
+        assert "CART_CHANGED" in me.refused("place_order", confirmation_id=confirmation_id)
+    assert me.ok("order_history")["orders"] == [] and me.ok("view_cart")["total"] == 456
+    assert me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])["total"] == 456
+
+
+def test_a_refused_preview_kills_the_second_id_too(person):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0001", quantity=6)
+    first = me.refused("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
+    assert "OVER_LIMIT" in me.refused("preview_order", max_total=1000)
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=re.search(r"cnf2_[\w-]+", first).group())
+    assert me.ok("order_history")["orders"] == []
+
+
+def test_a_refused_preview_kills_earlier_ids_over_rest(person):
+    web = person().http
+    web.post("/api/cart/items", json={"dish_id": "D0001"}).raise_for_status()
+    earlier = web.post("/api/orders/preview", json={}).json()["confirmation_id"]
+    assert web.post("/api/orders/preview", json={"max_total": 300}).json()["error"]["code"] == "OVER_LIMIT"
+    refused = web.post("/api/orders", json={"confirmation_id": earlier})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "CART_CHANGED"
+
+
+def test_a_preview_refused_for_a_diet_kills_earlier_ids(person):
+    me = person()
+    me.ok("add_to_cart", dish_id=dish(veg_type="nonveg"))
+    earlier = me.ok("preview_order")["confirmation_id"]
+    me.http.patch("/api/me", json={"diet": "veg"}).raise_for_status()
+    assert "DIET_BLOCKED" in me.refused("preview_order")
+    me.http.patch("/api/me", json={"diet": "nonveg"}).raise_for_status()
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=earlier)
+
+
+def test_above_the_profile_budget_is_said_and_one_yes_is_enough(person):
+    """A sample request is "chicken biryani for two" with no limit: more than a default budget, but what the user wants."""
+    me = person(budget=300)
+    me.ok("add_to_cart", dish_id="D0001")
+    preview = me.ok("preview_order")
+    assert preview["over_budget"] and not preview["requires_second_confirmation"]
+    assert "₹343 is above the usual budget of ₹300." in preview["warnings"] and "usual budget" in preview["message"]
+    assert me.ok("place_order", confirmation_id=preview["confirmation_id"])["total"] == 343
+
+
+@pytest.mark.parametrize("budget,quantity,reason", [
+    (343, 1, None),
+    (5000, 6, "₹2058 is above ₹2,000."),
+    (2000, 6, "₹2058 is above ₹2,000."),
+])
+def test_why_a_second_yes_is_needed(person, budget, quantity, reason):
+    me = person(budget=budget)
+    me.ok("add_to_cart", dish_id="D0001", quantity=quantity)
+    preview = me.ok("preview_order")
+    assert preview["requires_second_confirmation"] == bool(reason)
+    if reason:
+        assert reason in me.refused("place_order", confirmation_id=preview["confirmation_id"])
+    else:
+        assert me.ok("place_order", confirmation_id=preview["confirmation_id"])["total"] == 343
+
+
+def test_search_and_menu_mark_dishes_above_the_budget(person):
+    me = person(budget=200)
+    dosas = me.ok("search_restaurants", query="dosa")  # none costs 200 or less
+    shown = [d for r in dosas["restaurants"] for d in r["dishes"]]
+    assert shown and all(d["over_budget"] for d in shown)
+    assert "Every dish shown costs more than the user's budget of ₹200. Tell them." in dosas["notes"]
+    by_rating = me.ok("search_restaurants", sort_by="rating")
+    shown = [d for r in by_rating["restaurants"] for d in r["dishes"]]
+    over = sum(d["over_budget"] for d in shown)
+    assert 0 < over < len(shown) and all(d["over_budget"] == (d["price"] > 200) for d in shown)
+    assert any(note.startswith(f"{over} of the {len(shown)} dishes shown cost more") for note in by_rating["notes"])
+    menu = me.ok("get_menu", restaurant_id="R001")
+    assert all(d["over_budget"] == (d["price"] > 200) for d in menu["dishes"])
+    assert any("budget of ₹200" in note for note in menu["notes"])
+    # The web app gets the same marks over REST.
+    assert me.http.get("/api/restaurants/R001/menu").json()["dishes"] == menu["dishes"]
+    web = me.http.get("/api/restaurants", params={"query": "dosa"}).json()["restaurants"]
+    assert web and all(d["over_budget"] for r in web for d in r["dishes"])
+
+
+def test_search_puts_dishes_within_the_budget_first(person):
+    def over(me, **args):
+        return [r["dishes"][0]["over_budget"] for r in me.ok("search_restaurants", limit=20, **args)["restaurants"]]
+
+    me = person(budget=200)
+    assert over(me) == sorted(over(me)) and not over(me)[0]
+    # With a price from the caller, the ranking is the same whatever the profile's budget is.
+    ids = [[r["id"] for r in who.ok("search_restaurants", max_price=400)["restaurants"]]
+           for who in (me, person(budget=5000))]
+    assert ids[0] == ids[1]
+
+
 def test_spending_limit_is_enforced(person):
     me = person()
     me.ok("add_to_cart", dish_id="D0001")
     assert "OVER_LIMIT" in me.refused("preview_order", max_total=300)
     assert me.ok("preview_order", max_total=343)["total"] == 343
+
+
+@pytest.mark.parametrize("limit", ["₹300", "Rs 300", "Rs. 300", "300 rupees", "300/-", "INR 300", "300", 300.9])
+def test_limits_written_the_way_people_write_them(person, limit):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    assert "above the ₹300 limit" in me.refused("preview_order", max_total=limit)
+    found = me.ok("search_restaurants", max_price=limit)
+    assert all(d["price"] <= 300 for r in found["restaurants"] for d in r["dishes"])
+
+
+def test_a_limit_with_a_thousands_comma(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001", quantity=3)
+    assert me.ok("preview_order", max_total="1,029")["total"] == 1029
+    assert "validation error" in me.refused("preview_order", max_total="cheap")
+
+
+def test_cart_says_when_the_city_changed(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    me.http.patch("/api/me", json={"city": "Mumbai"}).raise_for_status()
+    assert any("cannot deliver to Mumbai" in note for note in me.ok("view_cart")["notes"])
+
+
+# ------------------------------------------------------------------ many requests at once
+
+
+def test_parallel_adds_are_all_counted(person):
+    me = person()
+    add = {"dish_id": "D0001", "quantity": 1}
+    with ThreadPoolExecutor(12) as pool:
+        codes = list(pool.map(lambda _: me.http.post("/api/cart/items", json=add).status_code, range(24)))
+    assert codes == [200] * 24 and me.ok("view_cart")["item_count"] == 24
+
+
+def test_parallel_switches_never_mix_two_restaurants(person):
+    me = person()
+    other = next(i for i, r in RESTAURANTS.items() if r["city"] == "Bengaluru" and r["is_open"] and i != "R001")
+    adds = [{"dish_id": d, "quantity": 1, "replace_cart": True} for d in ("D0001", dish(other))] * 8
+    with ThreadPoolExecutor(12) as pool:
+        codes = list(pool.map(lambda add: me.http.post("/api/cart/items", json=add).status_code, adds))
+    cart = me.ok("view_cart")
+    assert codes == [200] * 16
+    assert {DISHES[i["dish_id"]]["restaurant_id"] for i in cart["items"]} == {cart["restaurant_id"]}
+
+
+def test_a_cart_with_two_restaurants_is_never_ordered(person):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0001")
+    confirmation_id = me.ok("preview_order")["confirmation_id"]
+    other = dish(next(i for i, r in RESTAURANTS.items() if r["city"] == "Bengaluru" and r["is_open"] and i != "R001"))
+    with SessionLocal() as db:
+        db.add(CartItem(user_id=me.http.get("/api/me").json()["id"], dish_id=other, quantity=1))
+        db.commit()
+    assert "DIFFERENT_RESTAURANT" in me.refused("preview_order")
+    assert "DIFFERENT_RESTAURANT" in me.refused("place_order", confirmation_id=confirmation_id)
+    me.ok("update_cart_item", dish_id=other, quantity=0)
+    assert me.ok("preview_order")["total"] == 343
 
 
 # ------------------------------------------------------------------ isolation and lifecycle
@@ -260,8 +420,21 @@ def test_order_moves_through_every_stage(person):
     assert "TOO_LATE_TO_CANCEL" in me.refused("cancel_order", order_id=order["id"])
 
 
+def test_my_order_means_the_newest_active_one(person):
+    me, ids = person(), []
+    for _ in range(2):
+        me.ok("add_to_cart", dish_id="D0001")
+        ids.append(me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])["id"])
+    assert me.ok("cancel_order")["id"] == ids[1]
+    assert me.ok("track_order")["id"] == ids[0]
+    assert me.ok("track_order", order_id=ids[1])["status"] == "CANCELLED"
+    assert me.ok("cancel_order")["id"] == ids[0]
+    assert me.ok("track_order")["id"] == ids[1]  # nothing is active, so simply the newest
+    assert "ALREADY_CANCELLED" in me.refused("cancel_order")
+
+
 def test_usual_order_is_remembered(person):
-    me = person()
+    me = person(budget=1000)
     for _ in range(2):
         me.ok("add_to_cart", dish_id="D0001", quantity=2)
         me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
