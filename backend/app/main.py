@@ -1,6 +1,7 @@
 """Twiggy: commerce API, MCP server, Genie chat and the web app in one FastAPI service."""
 
 import importlib.util
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 
@@ -161,6 +162,9 @@ app.router.routes.append(Route("/mcp", endpoint=_Forward()))
 app.router.routes.append(Route("/.well-known/oauth-protected-resource/mcp", endpoint=_Forward()))
 
 DIST = (ROOT / "frontend" / "dist").resolve()
+# Not every system knows these, and without them a photo would be sent as an unknown file.
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("font/woff2", ".woff2")
 
 
 @app.get("/{path:path}", include_in_schema=False)
@@ -178,7 +182,9 @@ def web_app(path: str):
         forever = "public, max-age=31536000, immutable"
         return FileResponse(target, headers={"Cache-Control": forever, "Vercel-CDN-Cache-Control": forever})
     if found:
-        return FileResponse(target)
+        # Photos and fonts keep their names, so browsers ask again after a day. Vercel's copy ends with each deployment.
+        return FileResponse(target, headers={
+            "Cache-Control": "public, max-age=86400", "Vercel-CDN-Cache-Control": "public, max-age=31536000"})
     index = DIST / "index.html"
     if not index.is_file():
         raise HTTPException(404, "The web app has not been built. Run: npm --prefix frontend run build")

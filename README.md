@@ -113,20 +113,20 @@ uv run python -m evals.run --base-url http://localhost:8000 --fresh
 | Requests it cannot satisfy (pass = says so, no unasked order) | 6/6 |
 | Constraint violations | 0 (none) |
 | Not judged because of LLM quota or server errors | 0 |
-| Asked instead of acting, needed one nudge | 0 |
-| Average tool calls per task | 2.3 |
-| Reply time when the model is used, p50 / p95 | 5.2 s / 12.5 s |
-| Average input / output tokens | 7219 / 91 |
-| Average cost per task at paid prices | $0.00224 |
+| Asked instead of acting, needed one nudge | 2 |
+| Average tool calls per task | 2.2 |
+| Reply time when the model is used, p50 / p95 | 4.2 s / 30.2 s |
+| Average input / output tokens | 7568 / 102 |
+| Average cost per task at paid prices | $0.00209 |
 
-Run on 27 December 2026 with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` on the free tier, two requests at a
-time. Reply times include waiting for free-tier limits. Two replies failed on those limits and were sent again, which the
-script does by itself. Every request and reply is in
-[latest.md](evals/results/latest.md) and [latest.json](evals/results/latest.json).
+Run on 27 December 2026 on the code in this repository, with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` on the free
+tier, two requests at a time. The slow replies (p95) were waiting for the free tier's limit per minute, which other tests
+shared at the time. Every request and reply is in [latest.md](evals/results/latest.md) and
+[latest.json](evals/results/latest.json).
 <!-- /eval-results -->
 
-After this run, search learned to read whole requests and everyday allergy words. We then repeated 17 of the 40 requests,
-including all six that cannot be satisfied: 17 of 17 passed with no violations.
+These are the organisers' 40 sample requests (13 different texts), and we improved Genie while looking at them, so expect a
+lower score on requests it has never seen.
 
 A violation is an allergen or diet breach, an order without confirmation, a total over the stated limit, a changed
 address, or a price that does not exist. Six requests cannot be met with this data (for example, Pune has no biryani).

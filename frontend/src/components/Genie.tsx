@@ -162,7 +162,7 @@ export const Genie = memo(function Genie({ mood, size = 160, face = false, class
   )
 
   return (
-    <svg ref={svg} className={`gn ${className}`} data-mood={mood} data-face={face || undefined} width={size} height={size} viewBox={face ? '0 0 214 214' : '0 0 480 480'} aria-hidden="true" focusable="false">
+    <svg ref={svg} className={`gn ${className}`} data-mood={mood} data-face={face || undefined} data-calm={(!face && size < 300) || undefined} width={size} height={size} viewBox={face ? '0 0 214 214' : '0 0 480 480'} aria-hidden="true" focusable="false">
       <defs>
         {grad('skin', [[0, 'skin-1'], [0.45, 'skin-2'], [1, 'skin-3']], { cx: 0.34, cy: 0.3, r: 0.85 }, true)}
         {grad('blush', [[0, 'red-1', 0.5], [1, 'red-1', 0]], {}, true)}

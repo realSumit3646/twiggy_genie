@@ -67,10 +67,16 @@
   --color-wine: var(--wine);
   --color-on-wine: var(--on-wine);
   --font-sans: 'Mukta', 'Nirmala UI', system-ui, sans-serif;
-  --font-display: 'Rozha One', Georgia, 'Nirmala UI', serif;
+  --font-display: 'Rozha One', Georgia, 'Mukta', serif;
 }
 /* Served from a fixed address so that index.html can ask for it early: the headline is the first thing on the page. */
 @font-face { font-family: 'Rozha One'; font-weight: 400; font-display: swap; src: url('/fonts/rozha-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
+/* The rupee sign and the fixed Hindi lines in small files. Without them, one ₹ would fetch a whole Hindi font. */
+@font-face { font-family: 'Rozha One'; font-weight: 400; font-display: swap; src: url('/fonts/rozha-rupee.woff2') format('woff2'); unicode-range: U+20B9; }
+@font-face { font-family: 'Mukta'; font-weight: 400; font-display: swap; src: url('/fonts/mukta-rupee-400.woff2') format('woff2'); unicode-range: U+20B9; }
+@font-face { font-family: 'Mukta'; font-weight: 600; font-display: swap; src: url('/fonts/mukta-rupee-600.woff2') format('woff2'); unicode-range: U+20B9; }
+@font-face { font-family: 'Mukta'; font-weight: 700; font-display: swap; src: url('/fonts/mukta-rupee-700.woff2') format('woff2'); unicode-range: U+20B9; }
+@font-face { font-family: 'Mukta Lines'; font-weight: 400; font-display: swap; src: url('/fonts/mukta-hindi.woff2') format('woff2'); }
 
 html, body, #root { height: 100%; }
 /* Only html has a colour: a colour on body would cover the photo, which lies behind everything. */
@@ -126,7 +132,7 @@ h1, h2, h3 { text-wrap: balance; }
   .field:hover { border-color: var(--brass); }
   .field:focus-visible { outline: none; border-color: var(--wine); box-shadow: inset 0 0 0 1px var(--line); }
   .label { @apply mb-1 block text-sm font-semibold; }
-  .eyebrow { @apply text-[17px] text-brass; letter-spacing: 0.04em; }
+  .eyebrow { @apply text-[17px] text-brass; font-family: 'Mukta Lines', 'Mukta', sans-serif; letter-spacing: 0.02em; }
 
   /* The bill: cream paper whose bottom edge is torn off the roll. */
   .ticket {
@@ -148,8 +154,8 @@ dialog::backdrop { background: rgb(12 5 6 / 0.72); backdrop-filter: blur(6px); }
 
 /* The photo behind everything. */
 .backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: #170b0c; }
-.backdrop img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: saturate(1.25); animation: arrive 1.4s ease-out both, drift 40s ease-in-out infinite alternate; }
-.backdrop img:first-of-type:only-of-type { animation: drift 40s ease-in-out infinite alternate; }
+.backdrop img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: arrive 1.4s ease-out both; }
+@media (min-width: 1024px) { .backdrop img { animation: arrive 1.4s ease-out both, drift 40s ease-in-out infinite alternate; } }
 .backdrop::after { content: ''; position: absolute; inset: 0; background: radial-gradient(85% 80% at 45% 45%, rgb(28 8 4 / 0.28), rgb(20 6 5 / 0.74)), linear-gradient(rgb(20 6 5 / 0.45), rgb(20 6 5 / 0.05) 28%, rgb(20 6 5 / 0.6)); }
 @keyframes arrive { from { opacity: 0; } }
 @keyframes drift { from { transform: scale(1.02); } to { transform: scale(1.1) translate(-1.2%, -1%); } }

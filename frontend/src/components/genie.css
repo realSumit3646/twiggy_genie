@@ -77,6 +77,8 @@
   .gn-cheer-l { transform-origin: 150px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 0.9s ease-in-out infinite; }
   .gn-cheer-r { transform-origin: 250px 258px; animation: gn-arrive 0.35s ease-out, gn-talk 0.9s ease-in-out infinite reverse; }
   .gn-twinkle { animation: gn-twinkle 1.6s ease-in-out infinite; }
+  /* Every part that moves is a layer of its own, which costs time while the page loads. Small ones move as a whole. */
+  .gn[data-calm] :is(.gn-head, .gn-look, .gn-feather, .gn-earring, .gn-tail, .gn-wisp, .gn-puff, .gn-glow, .gn-wave, .gn-cheer-l, .gn-cheer-r, .gn-twinkle) { animation: none; }
   /* A small head next to a message only blinks. */
   .gn[data-face] :is(.gn-head, .gn-feather, .gn-earring, .gn-look) { animation: none; }
 }
