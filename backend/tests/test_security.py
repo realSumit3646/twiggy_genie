@@ -11,6 +11,7 @@ from sqlalchemy import inspect, update
 from sqlalchemy.exc import DataError
 
 from backend.app import commerce, group
+from backend.app.config import get_settings
 from backend.app.db import SessionLocal, engine, utcnow
 from backend.app.models import AuthToken, LoginAttempt
 
@@ -193,3 +194,44 @@ def test_other_websites_reach_only_mcp_and_the_evaluation_token(web):
         assert refused.status_code == 405 and "access-control-allow-origin" not in refused.headers
     guess = web.post("/api/auth/login", json={"email": "a@b.co", "password": "x"}, headers={"Origin": "https://a.example"})
     assert guess.status_code == 401 and "access-control-allow-origin" not in guess.headers
+
+
+@pytest.fixture
+def built(monkeypatch, tmp_path):
+    """A small build of the web app."""
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<!doctype html>" + "<p>Twiggy</p>" * 200)
+    (tmp_path / "assets/app-1a2b.js").write_text("console.log('dosa');" * 200)
+    (tmp_path / "assets/dosa-1a2b.webp").write_bytes(b"picture" * 400)
+    monkeypatch.setattr("backend.app.main.DIST", tmp_path.resolve())
+
+
+def test_every_response_has_the_security_headers(web, built, monkeypatch):
+    for path in ("/", "/assets/app-1a2b.js", "/api/meta", "/api/me", "/api/nope"):
+        headers = web.get(path).headers
+        assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"]
+        assert "frame-ancestors 'none'" in headers["content-security-policy"]
+        assert "script-src 'self';" in headers["content-security-policy"]
+        assert "strict-transport-security" not in headers
+    monkeypatch.setattr(get_settings(), "public_url", "https://twiggy.example")
+    assert "max-age" in web.get("/").headers["strict-transport-security"]
+
+
+def test_hashed_files_are_kept_by_the_browser_and_the_page_is_not(web, built):
+    assert "immutable" in web.get("/assets/app-1a2b.js").headers["cache-control"]
+    assert web.get("/").headers["cache-control"] == "no-cache"
+    missing = web.get("/assets/old-9z.js")
+    assert missing.status_code == 404 and "immutable" not in missing.headers.get("cache-control", "")
+
+
+def test_text_is_compressed_but_streams_and_pictures_are_not(web, built, person):
+    for path in ("/", "/assets/app-1a2b.js"):
+        assert web.get(path).headers["content-encoding"] == "gzip"
+    assert "content-encoding" not in web.get("/assets/dosa-1a2b.webp").headers
+    who = person()
+    assert who.http.get("/api/restaurants").headers["content-encoding"] == "gzip"
+    who.ok("add_to_cart", dish_id="D0001")
+    order = who.ok("place_order", confirmation_id=who.ok("preview_order")["confirmation_id"])
+    with who.http.stream("GET", f"/api/orders/{order['id']}/events") as events:
+        assert "content-encoding" not in events.headers
+        assert next(events.iter_lines()).startswith("data: ")
