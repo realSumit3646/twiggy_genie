@@ -1,19 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SESSION_EXPIRED, api, type Cart, type Meta, type Order, type OrderHistory, type OrderStatus, type User } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { Backdrop } from './components/Backdrop'
-import { Chat } from './components/Chat'
-import { ConnectDialog } from './components/ConnectDialog'
 import { Genie } from './components/Genie'
 import { DietMark, Icon, Logo } from './components/Icon'
-import { OrderPanel } from './components/OrderPanel'
-import { ProfileDialog } from './components/ProfileDialog'
-import { TalkStage } from './components/TalkStage'
 import { sceneFor, sceneNow, scenesFor, type Scene } from './food'
 import { dietLabel, isFinished, statusLine, words } from './format'
-import { replyText, useChat, type Item } from './useChat'
+import { useChat, type Item } from './useChat'
 import { useGroup } from './useGroup'
 import { allowSound, canSpeak, speak, stopSpeaking, type VoiceLang } from './voice'
+
+// The login page does not wait for these. They are fetched as soon as it is on the screen.
+const parts = {
+  chat: () => import('./components/Chat'), talk: () => import('./components/TalkStage'), panel: () => import('./components/OrderPanel'),
+  profile: () => import('./components/ProfileDialog'), connect: () => import('./components/ConnectDialog'),
+}
+const Chat = lazy(async () => ({ default: (await parts.chat()).Chat }))
+const TalkStage = lazy(async () => ({ default: (await parts.talk()).TalkStage }))
+const OrderPanel = lazy(async () => ({ default: (await parts.panel()).OrderPanel }))
+const ProfileDialog = lazy(async () => ({ default: (await parts.profile()).ProfileDialog }))
+const ConnectDialog = lazy(async () => ({ default: (await parts.connect()).ConnectDialog }))
+
+function Trouble({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <main className="grid h-dvh place-items-center p-6 text-center">
+      <Backdrop scene="spice" />
+      <div className="paper max-w-sm px-8 py-9">
+        <h1 className="font-display text-2xl">The kitchen did not answer</h1>
+        <p role="alert" className="mt-2 mb-5">{message}</p>
+        <button type="button" className="btn-main" onClick={onRetry}>Try again</button>
+      </div>
+    </main>
+  )
+}
+
+/** A part of the page that fails to load or draw shows a way back, never an empty screen. */
+class Safe extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <Trouble message="Part of the page did not load. Your cart and orders are safe." onRetry={() => window.location.reload()} />
+  }
+}
 
 export default function App() {
   const [meta, setMeta] = useState<Meta | null>(null)
@@ -38,18 +67,13 @@ export default function App() {
     return () => window.removeEventListener(SESSION_EXPIRED, expired)
   }, [])
 
-  if (failure) {
-    return (
-      <main className="grid h-dvh place-items-center p-6 text-center">
-        <Backdrop scene="spice" />
-        <div className="paper max-w-sm px-8 py-9">
-          <h1 className="font-display text-2xl">The kitchen did not answer</h1>
-          <p role="alert" className="mt-2 mb-5">{failure}</p>
-          <button type="button" className="btn-main" onClick={boot}>Try again</button>
-        </div>
-      </main>
-    )
-  }
+  useEffect(() => {
+    if (user === undefined) return
+    const timer = setTimeout(() => { for (const load of Object.values(parts)) load().catch(() => undefined) }, user ? 0 : 2500)
+    return () => clearTimeout(timer)
+  }, [user])
+
+  if (failure) return <Trouble message={failure} onRetry={boot} />
   if (!meta || user === undefined) {
     return (
       <main className="grid h-dvh place-items-center">
@@ -59,16 +83,26 @@ export default function App() {
     )
   }
   if (!user) return <AuthScreen meta={meta} notice={notice} onSignedIn={(u) => { setNotice(''); setUser(u) }} />
-  return <Home key={user.id} meta={meta} user={user} onUser={setUser} />
+  return (
+    <Safe>
+      <Suspense fallback={<main className="grid h-dvh place-items-center"><Backdrop scene={sceneNow()} /><p className="pulse font-display text-2xl">Laying the table…</p></main>}>
+        <Home key={user.id} meta={meta} user={user} onUser={setUser} />
+      </Suspense>
+    </Safe>
+  )
 }
+
+const dishOf = ({ card, dishes }: Extract<Item, { kind: 'reply' }>) =>
+  card?.type === 'preview' ? card.preview.items[0].name : card?.type === 'order' ? card.order.items[0].name : dishes?.[0]?.name
 
 /** The photo behind the page follows the food being talked about. When there is none, it wanders through the kitchens. */
 function useScene(items: Item[], cart: Cart | null, diet: string): Scene {
   const [turn, setTurn] = useState(0)
   const topic = useMemo(() => {
+    // Only what the user says and real dishes count: a restaurant called Sweet Corner may well sell paneer.
     for (const item of items.slice(-6).reverse()) {
-      if (item.kind === 'reply' && item.busy) continue
-      const found = sceneFor(item.kind !== 'reply' ? item.text : item.card?.type === 'preview' ? item.card.preview.items[0].name : replyText(item))
+      const food = item.kind === 'user' ? item.text : item.kind === 'reply' && !item.busy ? dishOf(item) : undefined
+      const found = food && sceneFor(food)
       if (found) return found
     }
     return cart?.items[0] ? sceneFor(cart.items[0].name) : null
@@ -242,8 +276,10 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
         ))}
       </nav>
 
+      <Suspense>
       {dialog === 'profile' && <ProfileDialog user={user} meta={meta} onClose={() => setDialog(null)} onSaved={(u) => { onUser(u); setDialog(null); cartChanged(); void refresh() }} />}
       {dialog === 'connect' && <ConnectDialog meta={meta} onClose={() => setDialog(null)} />}
+      </Suspense>
     </div>
   )
 }
