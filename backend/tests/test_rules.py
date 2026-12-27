@@ -95,6 +95,22 @@ def test_restaurant_names_do_not_count_as_food(base_url):
         assert not missing.exact_match and any("Nothing in Bengaluru" in n for n in missing.notes)
 
 
+def test_rules_typed_into_the_search_text_are_applied(base_url):
+    def found(query, city="Chennai", **profile):
+        with SessionLocal() as db:
+            result = commerce.search(db, user(city=city, **profile), query=query, limit=20)
+        assert result.exact_match, query
+        return [DISHES[d.id] for r in result.restaurants for d in r.dishes]
+
+    assert all(d["veg_type"] == "veg" and "Biryani" in d["name"] for d in found("veg biryani"))
+    assert all(is_safe(d, "jain", ["gluten"]) for d in found("jain food, gluten free"))
+    assert all(is_safe(d, "veg", ["dairy", "egg"]) for d in found("vegan"))
+    assert all(is_safe(d, "nonveg", ["tree_nut"]) for d in found("biryani without tree nuts"))
+    assert any(d["veg_type"] == "nonveg" for d in found("non veg biryani"))
+    # Text can add rules but never remove one that is in the profile.
+    assert all(d["veg_type"] == "veg" for d in found("non veg biryani", diet="veg"))
+
+
 def test_everyday_words_map_to_dataset_labels():
     assert normalize_allergens(["Nuts"]) == ["peanut", "tree_nut"]
     assert normalize_allergens(["Peanuts", "milk", "tree nuts", "prawns"]) == [

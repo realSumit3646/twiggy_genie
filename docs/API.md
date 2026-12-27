@@ -57,6 +57,6 @@ Above Rs 2,000 the first `POST /api/orders` fails with code `SECOND_CONFIRMATION
 | `second_confirmation` | `confirmation_id, total, message`: ask again, the button sends "yes" |
 | `order` | `order` (`OrderOut`) after placing, tracking or cancelling |
 | `done` | `usage: {model, input_tokens, output_tokens, llm_calls, tool_calls, cost_usd, latency_ms}` |
-| `error` | `message` |
+| `error` | `message, code` (`LLM_UNAVAILABLE` or `INTERNAL`), `detail` |
 
 `GET /api/chat/latest` returns `{conversation_id, messages: [{role: "user"|"assistant", text}]}` (id null if none).

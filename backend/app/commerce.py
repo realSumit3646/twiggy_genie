@@ -120,6 +120,28 @@ def _tokens(text: str) -> list[str]:
     return out
 
 
+_NEGATED = re.compile(r"\b(?:no|without|non)[\s-]+(tree[\s-]nuts?|(?!veg)[a-z]+)|\b(tree[\s-]nut|[a-z]+)[\s-]free\b")
+
+
+def _read_query(query: str) -> tuple[str, list[str], str | None]:
+    """Split search text into (dish words, allergens to avoid, diet), so "gluten free veg biryani" works as meant.
+
+    These can only add rules on top of the profile.
+    """
+    text = query.lower()
+    avoid = [a or b for a, b in _NEGATED.findall(text)]
+    text = _NEGATED.sub(" ", text)
+    diet = None
+    if re.search(r"\bvegan\b", text):
+        diet, avoid = "veg", [*avoid, "dairy", "egg"]
+        text = text.replace("vegan", " ")
+    elif re.search(r"\bjain\b", text):
+        diet = "jain"
+    elif re.search(r"(?<!non )(?<!non-)\b(?:veg|vegetarian)\b", text):
+        diet = "veg"
+    return text, avoid, diet
+
+
 def _has(word: str, words: set[str]) -> bool:
     return any(word == w or (len(word) > 3 and w.startswith(word)) for w in words)
 
@@ -152,7 +174,8 @@ def search(
     max_eta_minutes: int | None = None, veg_only: bool = False, exclude_allergens: list[str] | None = None,
     include_closed: bool = False, sort_by: str = "relevance", limit: int = 6,
 ) -> s.SearchOut:
-    rules = rules_for(user, exclude_allergens, "veg" if veg_only else None)
+    text, avoid, diet = _read_query(query)
+    rules = rules_for(user, [*(exclude_allergens or []), *avoid], diet or ("veg" if veg_only else None))
     notes = _allergen_notes(rules)
     rows = db.execute(
         select(Dish, Restaurant).join(Restaurant).where(Restaurant.city == user.city)
@@ -161,7 +184,7 @@ def search(
     trips = {r.id: _distance(user, r) for _, r in rows}
     cuisines = sorted({r.cuisine for _, r in rows})
     wanted_cuisine = " ".join(_tokens(cuisine)) if cuisine else ""
-    words = _tokens(query)
+    words = _tokens(text)
 
     pool: list[_Candidate] = []
     closed_names: set[str] = set()

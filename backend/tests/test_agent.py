@@ -88,7 +88,8 @@ def test_model_cannot_place_an_order(genie):
         calls("place_order", confirmation_id="cnf_guess"),
         says("Your order has been placed!"),
     )
-    assert of(events, "tool_result")[2]["error_code"] == "NOT_ALLOWED"
+    refused = next(e for e in of(events, "tool_result") if e["name"] == "place_order")
+    assert refused["error_code"] == "NOT_ALLOWED"
     assert "nothing has been ordered yet" in text(events)
     assert chat.orders() == []
 

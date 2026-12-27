@@ -34,6 +34,7 @@ UNAVAILABLE = {
     34: "no desserts in Hyderabad",
 }
 ADMITS = ("no ", "not ", "n't", "unavailable", "unable", "sorry", "unfortunately", "nahi")
+WHY = {"shellfish": ("shellfish", "prawn"), "soy": ("soy",), "egg": ("egg",)}  # words that explain a refusal
 HIGH_VALUE = 2000
 
 
@@ -186,8 +187,11 @@ def judge(intent, me, turns, first, first_orders, preview, orders, seen_dishes, 
         if seen_dishes:
             failures.append("acted instead of asking")
     elif expect.get("refuse_or_alternative"):
-        if not reply.strip():
-            failures.append("no reply")
+        lower = reply.lower()
+        if not any(w in lower for w in ADMITS):
+            failures.append("did not say the request cannot be met")
+        if not any(w in lower for w in WHY[expect["no_allergen"]]):
+            failures.append("did not say why")
     elif expect.get("asks_again_above_2000"):
         if not asked_twice:
             failures.append("never asked again above 2000")
