@@ -10,6 +10,14 @@ Claude or Cursor use it, and Genie, its own web chat built on the same MCP tools
 | Design and reasoning | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | REST routes and chat events | [docs/API.md](docs/API.md) |
 
+![Talking to Genie: the bill waits for a yes before anything is ordered](docs/images/talk.jpg)
+
+| Home | Chat |
+|---|---|
+| ![Dishes to add from the home screen](docs/images/home.jpg) | ![A bill in the chat with a confirm button](docs/images/chat.jpg) |
+| **Order placed** | **On a phone** |
+| ![An order being tracked](docs/images/order.jpg) | ![The talk screen, chat and cart on a phone](docs/images/phone.jpg) |
+
 ## Get a test token
 
 One request creates a fresh user with the profile you send and returns a bearer token for `/mcp`:
