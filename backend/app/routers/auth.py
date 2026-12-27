@@ -14,9 +14,19 @@ from ..db import get_db
 from ..geo import CITY_CENTRES, MAX_KM_FROM_CENTRE, distance_km, normalize_city
 from ..guardrails import ALLERGENS, DIETS, normalize_allergens, normalize_diet
 from ..models import AuthToken, Restaurant, User
-from ..security import SESSION_COOKIE, current_user, find_token, hash_password, issue_token, raw_token, verify_password
+from ..security import (
+    SESSION_COOKIE,
+    current_user,
+    find_token,
+    hash_password,
+    issue_token,
+    raw_token,
+    user_with,
+    verify_password,
+)
 
 router = APIRouter(prefix="/api")
+web_user = user_with("session")
 
 Diet = Annotated[str, AfterValidator(normalize_diet)]
 City = Annotated[str, AfterValidator(normalize_city)]
@@ -154,7 +164,9 @@ def me(user: User = Depends(current_user)):
 
 
 @router.patch("/me", response_model=UserOut)
-def update_me(body: ProfilePatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_me(
+    body: ProfilePatch, user: User = Depends(user_with("session", "eval")), db: Session = Depends(get_db)
+):
     changes = body.model_dump(exclude_none=True)
     if {"city", "lat", "lng"} & changes.keys():
         changes["lat"], changes["lng"] = _location(changes.get("city", user.city), body.lat, body.lng)
@@ -165,7 +177,7 @@ def update_me(body: ProfilePatch, user: User = Depends(current_user), db: Sessio
 
 
 @router.get("/me/tokens")
-def list_tokens(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_tokens(user: User = Depends(web_user), db: Session = Depends(get_db)):
     rows = db.scalars(
         select(AuthToken).where(AuthToken.user_id == user.id, AuthToken.kind == "mcp")
         .order_by(AuthToken.created_at.desc()))
@@ -173,14 +185,14 @@ def list_tokens(user: User = Depends(current_user), db: Session = Depends(get_db
 
 
 @router.post("/me/tokens")
-def create_token(body: TokenIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_token(body: TokenIn, user: User = Depends(web_user), db: Session = Depends(get_db)):
     raw = issue_token(db, user, "mcp", body.label, timedelta(days=30))
     row = find_token(db, raw)
     return {"id": row.id, "label": row.label, "token": raw, "expires_at": row.expires_at}
 
 
 @router.delete("/me/tokens/{token_id}")
-def revoke_token(token_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def revoke_token(token_id: str, user: User = Depends(web_user), db: Session = Depends(get_db)):
     db.execute(delete(AuthToken).where(
         AuthToken.id == token_id, AuthToken.user_id == user.id, AuthToken.kind == "mcp"))
     db.commit()

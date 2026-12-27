@@ -51,8 +51,8 @@ async def commerce_error(_request: Request, exc: CommerceError):
 
 @app.exception_handler(HTTPException)
 async def http_error(_request: Request, exc: HTTPException):
-    return _error(exc.status_code, {401: "UNAUTHENTICATED", 404: "NOT_FOUND"}.get(exc.status_code, "ERROR"),
-                  str(exc.detail))
+    codes = {401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND", 429: "TOO_MANY_REQUESTS"}
+    return _error(exc.status_code, codes.get(exc.status_code, "ERROR"), str(exc.detail))
 
 
 @app.exception_handler(RequestValidationError)

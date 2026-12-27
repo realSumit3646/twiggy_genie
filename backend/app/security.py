@@ -53,10 +53,28 @@ def raw_token(request: Request) -> str | None:
     return request.cookies.get(SESSION_COOKIE)
 
 
-def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+def current_token(request: Request, db: Session = Depends(get_db)) -> AuthToken:
     raw = raw_token(request)
     row = find_token(db, raw) if raw else None
-    user = db.get(User, row.user_id) if row else None
+    if row is None:
+        raise HTTPException(401, "Please log in.")
+    return row
+
+
+def current_user(token: AuthToken = Depends(current_token), db: Session = Depends(get_db)) -> User:
+    user = db.get(User, token.user_id)
     if user is None:
         raise HTTPException(401, "Please log in.")
     return user
+
+
+def user_with(*kinds: str):
+    """The current user, but only for these kinds of token. A token given to an assistant can order food. It cannot
+    change allergies, or create further tokens that would go on working after it is disconnected."""
+
+    def check(token: AuthToken = Depends(current_token), user: User = Depends(current_user)) -> User:
+        if token.kind not in kinds:
+            raise HTTPException(403, "Please do this in the Twiggy web app.")
+        return user
+
+    return check
