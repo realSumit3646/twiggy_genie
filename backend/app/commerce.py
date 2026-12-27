@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from pydantic import Field
-from sqlalchemy import event, func, select, update
+from sqlalchemy import and_, case, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -499,6 +499,8 @@ def _cart_out(db: Session, user: User, cart: Cart) -> s.CartOut:
             notes.append(f"{item.dish.name} ({item.dish_id}) can no longer be ordered: it {reasons}. Remove it.")
     if r and not r.is_open:
         notes.append(f"{r.name} is closed now and is not taking orders.")
+    if r and r.city != user.city:
+        notes.append(f"{r.name} is in {r.city} and cannot deliver to {user.city}. Start a new cart.")
     return s.CartOut(
         restaurant_id=r.id if r else None, restaurant_name=r.name if r else None, items=lines,
         item_count=sum(line.quantity for line in lines), total=total,
@@ -768,7 +770,10 @@ def _order(db: Session, user: User, order_id: str | None) -> Order:
     )
     if order_id:
         stmt = stmt.where(Order.id == order_id.strip().upper())
-    order = db.scalar(stmt.order_by(Order.placed_at.desc()).limit(1).execution_options(populate_existing=True))
+    # Without an id, "my order" is the newest one still on its way, not one that was just cancelled.
+    still_going = timedelta(seconds=get_settings().delivered_after)
+    active = and_(Order.cancelled_at.is_(None), Order.placed_at > utcnow() - still_going)
+    order = db.scalar(stmt.order_by(case((active, 0), else_=1), Order.placed_at.desc()).limit(1).execution_options(populate_existing=True))
     if order is None:
         raise CommerceError(
             "NOT_FOUND", f"You have no order {order_id}." if order_id else "You have no orders yet.", 404)

@@ -342,6 +342,29 @@ def test_spending_limit_is_enforced(person):
     assert me.ok("preview_order", max_total=343)["total"] == 343
 
 
+@pytest.mark.parametrize("limit", ["₹300", "Rs 300", "Rs. 300", "300 rupees", "300/-", "INR 300", "300", 300.9])
+def test_limits_written_the_way_people_write_them(person, limit):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    assert "above the ₹300 limit" in me.refused("preview_order", max_total=limit)
+    found = me.ok("search_restaurants", max_price=limit)
+    assert all(d["price"] <= 300 for r in found["restaurants"] for d in r["dishes"])
+
+
+def test_a_limit_with_a_thousands_comma(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001", quantity=3)
+    assert me.ok("preview_order", max_total="1,029")["total"] == 1029
+    assert "validation error" in me.refused("preview_order", max_total="cheap")
+
+
+def test_cart_says_when_the_city_changed(person):
+    me = person()
+    me.ok("add_to_cart", dish_id="D0001")
+    me.http.patch("/api/me", json={"city": "Mumbai"}).raise_for_status()
+    assert any("cannot deliver to Mumbai" in note for note in me.ok("view_cart")["notes"])
+
+
 # ------------------------------------------------------------------ many requests at once
 
 
@@ -401,6 +424,19 @@ def test_order_moves_through_every_stage(person):
         seen.append(me.ok("track_order")["status"])
     assert seen == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
     assert "TOO_LATE_TO_CANCEL" in me.refused("cancel_order", order_id=order["id"])
+
+
+def test_my_order_means_the_newest_active_one(person):
+    me, ids = person(), []
+    for _ in range(2):
+        me.ok("add_to_cart", dish_id="D0001")
+        ids.append(me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])["id"])
+    assert me.ok("cancel_order")["id"] == ids[1]
+    assert me.ok("track_order")["id"] == ids[0]
+    assert me.ok("track_order", order_id=ids[1])["status"] == "CANCELLED"
+    assert me.ok("cancel_order")["id"] == ids[0]
+    assert me.ok("track_order")["id"] == ids[1]  # nothing is active, so simply the newest
+    assert "ALREADY_CANCELLED" in me.refused("cancel_order")
 
 
 def test_usual_order_is_remembered(person):

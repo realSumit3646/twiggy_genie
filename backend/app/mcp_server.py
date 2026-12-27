@@ -1,5 +1,6 @@
 """Twiggy MCP server: Streamable HTTP at /mcp, one bearer token per user."""
 
+import re
 from collections.abc import Callable
 from typing import Annotated, Literal
 
@@ -86,7 +87,17 @@ FINAL = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_
 
 DishId = Annotated[str, Field(description="Dish id such as D0001")]
 # Not every assistant follows a schema to the letter, so harmless variations are read the way they were meant.
-Rupees = Annotated[int, Field(ge=0), BeforeValidator(lambda v: v // 1 if isinstance(v, float) else v)]
+_RUPEES = re.compile(r"\s*(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:/-|₹|rs\.?|inr|rupees)?\s*", re.IGNORECASE)
+
+
+def _read_rupees(value):
+    """300, 299.5, "300", "₹300", "Rs 1,000" and "300 rupees" are all amounts."""
+    if isinstance(value, str) and (found := _RUPEES.fullmatch(value)):
+        value = float(found[1].replace(",", ""))
+    return value // 1 if isinstance(value, float) else value
+
+
+Rupees = Annotated[int, Field(ge=0), BeforeValidator(_read_rupees)]
 Limit = Annotated[int, Field(ge=1, le=20), BeforeValidator(lambda v: min(v, 20) if isinstance(v, int) else v)]
 Allergens = Annotated[
     list[str] | None,
@@ -181,7 +192,7 @@ async def place_order(
 
 @mcp.tool(annotations=READ)
 async def track_order(
-    order_id: Annotated[str | None, Field(description="Leave out for the latest order")] = None,
+    order_id: Annotated[str | None, Field(description="Leave out for the newest order still on its way")] = None,
 ) -> schemas.OrderOut:
     """Show the status of an order: PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED or CANCELLED."""
     return await _run(lambda db, user: commerce.track_order(db, user, order_id))
@@ -189,7 +200,7 @@ async def track_order(
 
 @mcp.tool(annotations=FINAL)
 async def cancel_order(
-    order_id: Annotated[str | None, Field(description="Leave out for the latest order")] = None,
+    order_id: Annotated[str | None, Field(description="Leave out for the newest order still on its way")] = None,
 ) -> schemas.OrderOut:
     """Cancel an order. Only possible before the restaurant starts preparing it."""
     return await _run(lambda db, user: commerce.cancel_order(db, user, order_id))
