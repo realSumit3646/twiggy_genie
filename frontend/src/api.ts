@@ -57,6 +57,26 @@ export interface Order {
 }
 export interface Usual { restaurant_id: string; restaurant_name: string; items: LineItem[]; times_ordered: number }
 export interface OrderHistory { orders: Order[]; usual: Usual | null }
+export interface SharedLine extends LineItem { host_quantity: number; added_by: { name: string; quantity: number }[] }
+export interface HostGroup {
+  active: boolean
+  link_id: string | null
+  url: string | null
+  expires_at: string | null
+  items: SharedLine[]
+  cart: Cart
+}
+export interface GuestDish { id: string; name: string; veg_type: string; spice_level: number; allergens: string[]; price: number }
+export interface GuestView {
+  host_name: string
+  restaurant_name: string
+  cuisine: string
+  expires_at: string
+  dishes: GuestDish[]
+  items: SharedLine[]
+  total: number
+  notes: string[]
+}
 export interface McpToken { id: string; label: string; created_at?: string; expires_at: string; token?: string }
 export interface Usage {
   model: string

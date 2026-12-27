@@ -145,6 +145,30 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer)
 
 
+class GroupLink(Base):
+    """A link that lets friends add dishes to one host's cart. Deleted when that cart empties (see group.py)."""
+
+    __tablename__ = "group_links"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    host_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class GroupItem(Base):
+    """Who added what through a group link. The cart itself stays the only source of what will be ordered."""
+
+    __tablename__ = "group_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    link_id: Mapped[str] = mapped_column(ForeignKey("group_links.id", ondelete="CASCADE"), index=True)
+    guest_name: Mapped[str] = mapped_column(String(40))
+    dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id"))
+    quantity: Mapped[int] = mapped_column(Integer)
+
+
 class Conversation(Base):
     """Genie chat history plus the small state the agent's code relies on (pending confirmation, limits)."""
 

@@ -11,14 +11,16 @@ from starlette.routing import Route
 
 from .commerce import CommerceError
 from .config import ROOT
+from .group import create_tables as create_group_tables
 from .mcp_server import mcp, mcp_asgi
-from .routers import auth, ordering
+from .routers import auth, group, ordering
 from .seed import ensure_seeded
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_seeded()
+    create_group_tables()
     async with mcp.session_manager.run():
         yield
 
@@ -67,6 +69,7 @@ def health():
 
 app.include_router(auth.router)
 app.include_router(ordering.router)
+app.include_router(group.router)
 if importlib.util.find_spec("backend.app.routers.chat"):
     from .routers import chat
 

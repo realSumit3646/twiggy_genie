@@ -8,6 +8,7 @@ import { OrderPanel } from './components/OrderPanel'
 import { ProfileDialog } from './components/ProfileDialog'
 import { dietLabel, isFinished, statusLine, words } from './format'
 import { useChat } from './useChat'
+import { useGroup } from './useGroup'
 import { canSpeak, speak, stopSpeaking, type VoiceLang } from './voice'
 
 export default function App() {
@@ -87,6 +88,11 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
     onReply: (text) => { if (aloud) speak(text, lang) },
   })
   const { load, postStatus, cartChanged } = chat
+  const sharing = useGroup({
+    paused: busy || chat.busy,
+    onCart: setCart,
+    onNews: (lines) => { cartChanged(); lines.forEach(postStatus) },
+  })
 
   useEffect(() => {
     void refresh()
@@ -153,7 +159,14 @@ function Home({ meta, user, onUser }: { meta: Meta; user: User; onUser: (u: User
         <aside aria-label="Cart and orders" className={`w-full overflow-y-auto bg-sunk lg:w-[23.5rem] lg:shrink-0 lg:border-l lg:border-line ${tab === 'cart' ? '' : 'max-lg:hidden'}`}>
           <OrderPanel
             cart={cart} history={history} active={active} busy={busy} chatBusy={chat.busy} problem={problem}
-            onQuantity={(id, quantity) => act(async () => { setCart(await api<Cart>(`/api/cart/items/${id}`, 'PUT', { quantity })); cartChanged() })}
+            group={sharing.group}
+            onShare={() => act(sharing.open)}
+            onStopSharing={() => act(sharing.close)}
+            onQuantity={(id, quantity) => act(async () => {
+              setCart(await api<Cart>(`/api/cart/items/${id}`, 'PUT', { quantity }))
+              cartChanged()
+              if (sharing.group?.active) await sharing.refresh()
+            })}
             onReview={() => ask('Show me the order preview')}
             onUsual={() => ask(`Order my usual from ${history?.usual?.restaurant_name}`)}
             onCancel={(o) => act(async () => { const done = await api<Order>(`/api/orders/${o.id}/cancel`, 'POST'); lastStatus.current[o.id] = done.status; setActive(done); postStatus(statusLine(done.status, done.restaurant_name)); await loadOrders() })}

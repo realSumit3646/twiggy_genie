@@ -5,9 +5,12 @@ import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { GuestPage } from './components/GuestPage'
+
+const group = new URLSearchParams(window.location.search).get('group')
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {group ? <GuestPage token={group} /> : <App />}
   </StrictMode>,
 )

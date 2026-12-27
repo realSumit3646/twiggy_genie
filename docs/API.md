@@ -42,6 +42,25 @@ Response shapes are defined in `backend/app/schemas.py`.
 Above Rs 2,000 the first `POST /api/orders` fails with code `SECOND_CONFIRMATION_REQUIRED`, and the error also has
 `details: {confirmation_id, total}`. Ask the user again, then post that second id.
 
+## Group orders
+
+Friends add dishes to the host's cart from a link. They need no account, and only the host can confirm the order.
+
+| Route | Who | Body or query | Returns |
+|---|---|---|---|
+| `POST /api/group` | host | none | `HostView` with the `url` to share. Needs a cart with a dish in it. Replaces an earlier link |
+| `GET /api/group` | host | none | `HostView`: `active, link_id, expires_at, items[], cart`, with who added each dish |
+| `DELETE /api/group` | host | none | `{ok: true}`, and the link stops working |
+| `GET /api/group/{token}` | guest | `avoid` (repeatable) | `GuestView`: `host_name, restaurant_name, cuisine, dishes[], items[], total, notes[]` |
+| `POST /api/group/{token}/items` | guest | `{guest_name, dish_id, quantity, avoid_allergens[]}`, quantity 1 to 10 | `GuestView` |
+
+- A link lasts 3 hours, and ends for good when the host orders, empties the cart or switches restaurant.
+- The host's diet and allergies always apply. A guest's own allergies are added on top.
+- Refusals never say why (`NOT_AVAILABLE`), unless the reason is an allergy the guest gave (`ALLERGEN_BLOCKED`). A guest
+  can still notice which dishes are missing from the list.
+- Guests cannot remove dishes, preview, order or see the host's address, delivery time, budget or orders.
+- Each addition cancels any confirmation id the host already has. Code `GROUP_ORDER_ENDED` (404) means the link is over.
+
 ## Genie chat
 
 `POST /api/chat` with `{message, conversation_id?}` returns Server-Sent Events. Each is `data: <json>`:

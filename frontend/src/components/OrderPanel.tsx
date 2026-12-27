@@ -1,5 +1,6 @@
-import type { Cart, Order, OrderHistory } from '../api'
+import type { Cart, HostGroup, Order, OrderHistory } from '../api'
 import { clock, day, isFinished, rupees, statusLabel } from '../format'
+import { GroupShare, addedBy } from './GroupShare'
 import { Icon } from './Icon'
 
 interface Props {
@@ -9,13 +10,21 @@ interface Props {
   busy: boolean
   chatBusy: boolean
   problem: string
+  group: HostGroup | null
+  onShare: () => void
+  onStopSharing: () => void
   onQuantity: (dishId: string, quantity: number) => void
   onReview: () => void
   onCancel: (order: Order) => void
   onUsual: () => void
 }
 
-function CartTicket({ cart, busy, chatBusy, usual, onQuantity, onReview, onUsual }: Pick<Props, 'busy' | 'chatBusy' | 'onQuantity' | 'onReview' | 'onUsual'> & { cart: Cart; usual: OrderHistory['usual'] }) {
+const AddedBy = ({ text }: { text: string }) => (text ? <p className="text-sm text-mute">{text}</p> : null)
+
+type CartProps = Pick<Props, 'busy' | 'chatBusy' | 'group' | 'onShare' | 'onStopSharing' | 'onQuantity' | 'onReview' | 'onUsual'> & { cart: Cart; usual: OrderHistory['usual'] }
+
+function CartTicket({ cart, busy, chatBusy, usual, group, onShare, onStopSharing, onQuantity, onReview, onUsual }: CartProps) {
+  const lines = group?.active ? group.items : []
   return (
     <section aria-label="Your cart" className="ticket space-y-3 px-5 pt-4 pb-7">
       <div className="flex items-baseline justify-between gap-3">
@@ -34,6 +43,7 @@ function CartTicket({ cart, busy, chatBusy, usual, onQuantity, onReview, onUsual
             {cart.items.map((item) => (
               <li key={item.dish_id} className="py-2">
                 <div className="flex justify-between gap-3"><span>{item.name}</span><span className="num font-semibold">{rupees(item.line_total)}</span></div>
+                <AddedBy text={addedBy(lines.find((l) => l.dish_id === item.dish_id), 'You')} />
                 <div className="mt-1 flex items-center justify-between">
                   <div className="flex items-center rounded-lg border border-line">
                     <button type="button" className="btn-icon size-9" disabled={busy || chatBusy} onClick={() => onQuantity(item.dish_id, item.quantity - 1)} aria-label={`One less ${item.name}`}><Icon name="minus" size={16} /></button>
@@ -48,6 +58,7 @@ function CartTicket({ cart, busy, chatBusy, usual, onQuantity, onReview, onUsual
           <div className="flex items-baseline justify-between border-t border-line pt-2 text-lg font-bold"><span>Total</span><span className="num">{rupees(cart.total)}</span></div>
           {cart.over_budget && <p className="rounded-lg bg-haldi-soft px-3 py-2 text-[15px] text-haldi-ink">This is above your usual budget of {rupees(cart.budget)}.</p>}
           <button type="button" className="btn-main min-h-11 w-full" disabled={busy || chatBusy} onClick={onReview}>Review order</button>
+          <GroupShare group={group} restaurant={cart.restaurant_name ?? 'this restaurant'} busy={busy || chatBusy} onShare={onShare} onStop={onStopSharing} />
         </>
       )}
     </section>
