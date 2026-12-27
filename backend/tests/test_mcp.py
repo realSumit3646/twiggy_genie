@@ -227,6 +227,49 @@ def test_above_2000_needs_a_second_yes(person):
     assert me.ok("place_order", confirmation_id=second)["total"] == 2058
 
 
+@pytest.mark.parametrize("ruled_out,code", [
+    ({"max_total": 300}, "OVER_LIMIT"),
+    ({"exclude_allergens": ["peanut"]}, "ALLERGEN_BLOCKED"),
+])
+def test_a_refused_preview_kills_earlier_confirmation_ids(person, ruled_out, code):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0010", quantity=2)  # Lemon Rice, with peanuts, Rs 456
+    earlier = [me.ok("preview_order")["confirmation_id"] for _ in range(2)]
+    assert code in me.refused("preview_order", **ruled_out)
+    for confirmation_id in earlier:
+        assert "CART_CHANGED" in me.refused("place_order", confirmation_id=confirmation_id)
+    assert me.ok("order_history")["orders"] == [] and me.ok("view_cart")["total"] == 456
+    assert me.ok("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])["total"] == 456
+
+
+def test_a_refused_preview_kills_the_second_id_too(person):
+    me = person(budget=5000)
+    me.ok("add_to_cart", dish_id="D0001", quantity=6)
+    first = me.refused("place_order", confirmation_id=me.ok("preview_order")["confirmation_id"])
+    assert "OVER_LIMIT" in me.refused("preview_order", max_total=1000)
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=re.search(r"cnf2_[\w-]+", first).group())
+    assert me.ok("order_history")["orders"] == []
+
+
+def test_a_refused_preview_kills_earlier_ids_over_rest(person):
+    web = person().http
+    web.post("/api/cart/items", json={"dish_id": "D0001"}).raise_for_status()
+    earlier = web.post("/api/orders/preview", json={}).json()["confirmation_id"]
+    assert web.post("/api/orders/preview", json={"max_total": 300}).json()["error"]["code"] == "OVER_LIMIT"
+    refused = web.post("/api/orders", json={"confirmation_id": earlier})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "CART_CHANGED"
+
+
+def test_a_preview_refused_for_a_diet_kills_earlier_ids(person):
+    me = person()
+    me.ok("add_to_cart", dish_id=dish(veg_type="nonveg"))
+    earlier = me.ok("preview_order")["confirmation_id"]
+    me.http.patch("/api/me", json={"diet": "veg"}).raise_for_status()
+    assert "DIET_BLOCKED" in me.refused("preview_order")
+    me.http.patch("/api/me", json={"diet": "nonveg"}).raise_for_status()
+    assert "CART_CHANGED" in me.refused("place_order", confirmation_id=earlier)
+
+
 def test_spending_limit_is_enforced(person):
     me = person()
     me.ok("add_to_cart", dish_id="D0001")

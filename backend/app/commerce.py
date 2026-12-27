@@ -550,6 +550,17 @@ def _new_confirmation(user: User, cart_hash: str, total: int, stage: int) -> Con
 def preview_order(
     db: Session, user: User, max_total: int | None = None, exclude_allergens: list[str] | None = None
 ) -> s.PreviewOut:
+    try:
+        return _preview(db, user, max_total, exclude_allergens)
+    except CommerceError as exc:
+        if exc.code in ("OVER_LIMIT", "ALLERGEN_BLOCKED", "DIET_BLOCKED"):
+            # The user just ruled this cart out, so a confirmation id from an earlier preview must not order it.
+            _cart(db, user, lock=True).version += 1
+            db.commit()
+        raise
+
+
+def _preview(db: Session, user: User, max_total: int | None, exclude_allergens: list[str] | None) -> s.PreviewOut:
     cfg = get_settings()
     cart, r = _checked_cart(db, user, exclude_allergens)
     lines = _lines(cart)
