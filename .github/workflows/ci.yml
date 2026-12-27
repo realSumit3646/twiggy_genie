@@ -63,7 +63,7 @@ jobs:
         run: uv run python -m evals.live_check --base-url "$LIVE_URL"
 
   inspector:
-    name: MCP Inspector
+    name: Other MCP clients
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -89,3 +89,8 @@ jobs:
           inspect --method tools/call --tool-name place_order --tool-arg "confirmation_id=$ID"
           grep -q 'PLACED' out.txt
           echo "::notice title=Inspector order::placed with $ID"
+      - name: Order with version 1 of the MCP SDK
+        run: |
+          uv run --no-project --with 'mcp<2' python evals/old_client_check.py http://localhost:8000 > old.txt 2>&1 || {
+            echo "::error title=MCP SDK v1::$(tail -c 1500 old.txt | tr '\n' ' ')"; exit 1; }
+          cat old.txt
