@@ -30,7 +30,8 @@ def _not_too_fast(user: User = Depends(current_user)) -> User:
         turns = db.scalar(select(func.count()).where(
             AuthToken.user_id == user.id, AuthToken.kind == "agent", AuthToken.created_at > utcnow() - TURNS_WINDOW))
     if turns >= MAX_TURNS:
-        raise HTTPException(429, "That is a lot of messages at once. Your cart is safe. Please try again in a few minutes.")
+        raise HTTPException(
+            429, "That is a lot of messages at once. Your cart is safe. Please try again in a few minutes.")
     return user
 
 
