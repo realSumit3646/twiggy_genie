@@ -249,6 +249,21 @@ def test_yes_lifts_the_limit_only_when_that_was_the_question(genie, question, li
     assert bool(of(events, "preview")) == lifted and chat.orders() == []
 
 
+def test_search_results_carry_dish_cards(genie, person):
+    profile = {"city": "Pune", "budget": 300}  # three restaurants there have instructions in their description
+    chat = genie(**profile)
+    events = chat("what is there?", calls("search_restaurants", limit=20), calls("order_history"), says("A lot."))
+    search, history = of(events, "tool_result")
+    found = person(**profile).ok("search_restaurants", limit=20)["restaurants"]
+    assert search["dishes"] == [
+        {"dish_id": d["id"], "name": d["name"], "restaurant_name": r["name"], "price": d["price"],
+         "rating": d["rating"], "eta_minutes": d["eta_minutes"], "veg_type": d["veg_type"],
+         "spice_level": d["spice_level"], "over_budget": d["price"] > 300}
+        for r in found for d in r["dishes"]
+    ][:8]
+    assert len(search["dishes"]) == 8 and "dishes" not in history
+
+
 def test_review_order_needs_no_model(genie):
     chat = genie()
     chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))

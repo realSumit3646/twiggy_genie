@@ -48,6 +48,7 @@ CART_TOOLS = {"add_to_cart", "update_cart_item"}
 ORDER_TOOLS = {"track_order", "cancel_order"}
 TAKES_ALLERGENS = {"search_restaurants", "add_to_cart", "preview_order"}
 STALE_CODES = {"CONFIRMATION_EXPIRED", "CART_CHANGED", "INVALID_CONFIRMATION"}
+MAX_CARDS = 8  # dishes of a search that the web chat shows as cards
 
 
 class LLMUnavailable(Exception):
@@ -284,6 +285,20 @@ def _summary(name: str, r: ToolResult) -> str:
     if name == "order_history":
         return f"{len(d['orders'])} past orders"
     return "Done"
+
+
+def _cards(found: dict, budget: int) -> list[dict]:
+    """The first dishes of a search, for the web chat. Fields are named one by one, so no other text gets out."""
+    shown = [(r, d) for r in found["restaurants"] for d in r["dishes"]][:MAX_CARDS]
+    return [
+        {
+            "dish_id": d["id"],
+            "restaurant_name": r["name"],
+            **{k: d[k] for k in ("name", "price", "rating", "eta_minutes", "veg_type", "spice_level")},
+            "over_budget": d["price"] > budget,
+        }
+        for r, d in shown
+    ]
 
 
 # --- Prices ----------------------------------------------------------------------------------------
@@ -538,6 +553,8 @@ class Turn:
         self.emit({"type": "tool_call", "id": call_id, "name": name, "args": args})
         result = blocked or await _call(self.mcp, name, args)
         event = {"type": "tool_result", "id": call_id, "name": name, "ok": result.ok, "summary": _summary(name, result)}
+        if result.ok and name == "search_restaurants":
+            event["dishes"] = _cards(result.data, self.profile["budget"])
         self.emit(event if result.ok else {**event, "error_code": result.code})
         self.known_prices |= prices_in(result.data if result.ok else result.text)
         if result.ok:
