@@ -263,7 +263,9 @@ def test_limits_people_state(message, limit):
 
 def test_a_limit_from_an_earlier_message_can_be_corrected():
     assert intent.parse_limit("make it 500", current=300) == 500
+    assert intent.parse_limit("make it 500 rupees please", current=300) == 500
     assert intent.parse_limit("make it 2", current=300) is None
+    assert intent.parse_limit("make it 60 idlis", current=300) is None
 
 
 @pytest.mark.parametrize(("question", "lifted"), [

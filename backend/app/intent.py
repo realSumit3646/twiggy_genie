@@ -220,10 +220,11 @@ _LIMIT_PATTERNS = [
         re.IGNORECASE,
     ),
 ]
-# "Actually make it 500" is only about money when a limit was already mentioned.
+# "Actually make it 500" is only about money when a limit was already mentioned, and "make it 60 idlis" never is.
 _CORRECTION = re.compile(
     r"(?:make (?:it|that)|(?:change|raise|increase|lower|reduce) (?:it |that )?to|actually|sorry|let'?s say)\W+"
-    + _AMOUNT + _NOT_TIME,
+    + _AMOUNT + _NOT_TIME
+    + r"(?=\s*(?:rs\b|rupees|rupaye|bucks|max|total|only|instead|please|per\b|each\b|now|[^\w\s]|$))",
     re.IGNORECASE,
 )
 _SET_ASIDE = re.compile(r"\b(?:ignore|forget|remove|drop)\b\s*(?:the|my|that)?\s*$", re.IGNORECASE)
