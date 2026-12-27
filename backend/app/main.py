@@ -7,6 +7,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.exc import DataError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 
 from .commerce import CommerceError
@@ -49,8 +51,8 @@ async def commerce_error(_request: Request, exc: CommerceError):
     return _error(exc.status, exc.code, exc.message, exc.details)
 
 
-@app.exception_handler(HTTPException)
-async def http_error(_request: Request, exc: HTTPException):
+@app.exception_handler(StarletteHTTPException)  # FastAPI's own errors too, such as 405
+async def http_error(_request: Request, exc: StarletteHTTPException):
     codes = {401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND", 429: "TOO_MANY_REQUESTS"}
     return _error(exc.status_code, codes.get(exc.status_code, "ERROR"), str(exc.detail))
 
@@ -60,6 +62,12 @@ async def validation_error(_request: Request, exc: RequestValidationError):
     first = exc.errors()[0]
     where = ".".join(str(p) for p in first["loc"] if p != "body")
     return _error(422, "INVALID_INPUT", f"{where}: {first['msg'].removeprefix('Value error, ')}")
+
+
+@app.exception_handler(DataError)
+async def refused_by_the_database(_request: Request, _exc: DataError):
+    """Postgres will not store some text, such as a null character. That is a mistake in the input, not in Twiggy."""
+    return _error(422, "INVALID_INPUT", "That contains a value that cannot be saved. Please check it and try again.")
 
 
 @app.get("/api/health")
@@ -93,8 +101,12 @@ DIST = (ROOT / "frontend" / "dist").resolve()
 def web_app(path: str):
     if path.startswith(("api/", ".well-known/")):
         raise HTTPException(404, "Not found.")
-    target = (DIST / path).resolve()
-    if path and target.is_file() and target.is_relative_to(DIST):
+    try:
+        target = (DIST / path).resolve()
+        found = bool(path) and target.is_relative_to(DIST) and target.is_file()
+    except (OSError, ValueError):  # a null character, or a name that is too long
+        raise HTTPException(404, "Not found.") from None
+    if found:
         return FileResponse(target)
     index = DIST / "index.html"
     if not index.is_file():

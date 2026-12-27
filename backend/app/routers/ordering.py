@@ -20,7 +20,7 @@ Me = Annotated[User, Depends(current_user)]
 
 
 class AddItem(BaseModel):
-    dish_id: str
+    dish_id: str = Field(max_length=60)
     quantity: int = 1
     replace_cart: bool = False
 

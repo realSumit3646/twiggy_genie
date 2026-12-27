@@ -1,10 +1,19 @@
 """Accounts, profile, MCP tokens and the evaluation token endpoint."""
 
+import re
 from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -30,13 +39,33 @@ from ..security import (
 router = APIRouter(prefix="/api")
 web_user = user_with("session")
 
-Diet = Annotated[str, AfterValidator(normalize_diet)]
-City = Annotated[str, AfterValidator(normalize_city)]
+
+def _storable(value: str) -> str:
+    if "\0" in value:  # Postgres cannot store it
+        raise ValueError("This text contains a character that cannot be saved.")
+    return value
+
+
+def _email(value: str) -> str:
+    value = _storable(value).strip().lower()
+    if len(value) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):  # lower() can make it longer
+        raise ValueError("Please enter a valid email address.")
+    return value
+
+
+# A length limit also makes Pydantic refuse text that is not valid Unicode.
+Diet = Annotated[str, Field(max_length=40), AfterValidator(normalize_diet)]
+City = Annotated[str, Field(max_length=40), AfterValidator(normalize_city)]
+Name = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80), AfterValidator(_storable)]
+Address = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300), AfterValidator(_storable)]
+Latitude = Annotated[float, Field(ge=-90, le=90, allow_inf_nan=False)]
+Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
 Allergens = Annotated[
     list[Annotated[str, Field(max_length=80)]], Field(max_length=30), AfterValidator(normalize_allergens),
     BeforeValidator(lambda v: [v] if isinstance(v, str) else v)]
-Email = Annotated[
-    str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"), AfterValidator(lambda v: v.strip().lower())]
+Email = Annotated[str, Field(max_length=300), AfterValidator(_email)]
 
 
 class UserOut(BaseModel):
@@ -58,14 +87,14 @@ class SessionOut(BaseModel):
 class Signup(BaseModel):
     email: Email
     password: str = Field(min_length=8, max_length=128)
-    name: str = Field(default="", max_length=80)
+    name: Name = ""
     city: City
-    address: str = Field(min_length=3, max_length=300)
+    address: Address
     diet: Diet
     allergens: Allergens = []
     budget: int = Field(default=500, ge=50, le=100_000)
-    lat: float | None = None
-    lng: float | None = None
+    lat: Latitude | None = None
+    lng: Longitude | None = None
 
 
 class Login(BaseModel):
@@ -74,14 +103,14 @@ class Login(BaseModel):
 
 
 class ProfilePatch(BaseModel):
-    name: str | None = Field(default=None, max_length=80)
+    name: Name | None = None
     city: City | None = None
-    address: str | None = Field(default=None, min_length=3, max_length=300)
+    address: Address | None = None
     diet: Diet | None = None
     allergens: Allergens | None = None
     budget: int | None = Field(default=None, ge=50, le=100_000)
-    lat: float | None = None
-    lng: float | None = None
+    lat: Latitude | None = None
+    lng: Longitude | None = None
 
 
 class EvalProfile(BaseModel):
@@ -106,7 +135,7 @@ class EvalProfile(BaseModel):
 
 
 class TokenIn(BaseModel):
-    label: str = Field(default="My assistant", max_length=80)
+    label: Annotated[str, Field(max_length=80), AfterValidator(_storable)] = "My assistant"
 
 
 def _location(city: str, lat: float | None, lng: float | None) -> tuple[float, float]:
@@ -131,8 +160,8 @@ def _start_session(db: Session, response: Response, user: User) -> None:
 def signup(body: Signup, response: Response, db: Session = Depends(get_db)):
     lat, lng = _location(body.city, body.lat, body.lng)
     user = User(
-        email=body.email, password_hash=hash_password(body.password), name=body.name.strip(), diet=body.diet,
-        allergens=body.allergens, city=body.city, address=body.address.strip(), lat=lat, lng=lng, budget=body.budget,
+        email=body.email, password_hash=hash_password(body.password), name=body.name, diet=body.diet,
+        allergens=body.allergens, city=body.city, address=body.address, lat=lat, lng=lng, budget=body.budget,
     )
     db.add(user)
     try:

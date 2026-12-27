@@ -1,5 +1,6 @@
 """What tokens may do, limits on guessing and chatting, odd input, and response headers."""
 
+import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -7,8 +8,9 @@ from datetime import timedelta
 import httpx2
 import pytest
 from sqlalchemy import inspect, update
+from sqlalchemy.exc import DataError
 
-from backend.app import group
+from backend.app import commerce, group
 from backend.app.db import SessionLocal, engine, utcnow
 from backend.app.models import AuthToken, LoginAttempt
 
@@ -127,3 +129,50 @@ def test_the_session_route_answers_visitors_without_an_error(member, base_url):
         db.execute(update(AuthToken).where(AuthToken.kind == "session").values(expires_at=utcnow()))
         db.commit()
     assert seen(cookie) is None
+
+
+def send(http, method, path, body):
+    """httpx refuses to send NaN and broken Unicode, but other clients do not."""
+    return http.request(method, path, content=json.dumps(body), headers={"Content-Type": "application/json"})
+
+
+ODD = [
+    {"lat": float("inf"), "lng": 77.5}, {"lat": float("nan"), "lng": 77.5}, {"lat": 12.9, "lng": float("-inf")},
+    {"lat": 91, "lng": 77.5}, {"city": "\ud800"}, {"diet": "\ud800"}, {"address": "     "}, {"address": "12 MG\0 Road"},
+    {"name": "   "}, {"name": "A\0"},
+]
+
+
+@pytest.mark.parametrize("odd", [*ODD, {"email": "\u0130" * 240 + "@example.com"}, {"email": "a\0b@example.com"}])
+def test_odd_input_is_refused_at_sign_up(web, odd):
+    assert send(web, "POST", "/api/auth/signup", new_account(**odd)).status_code == 422
+
+
+@pytest.mark.parametrize("odd", ODD)
+def test_odd_input_is_refused_in_the_profile(member, odd):
+    before = member.get("/api/me").json()
+    assert send(member, "PATCH", "/api/me", odd).status_code == 422
+    assert member.get("/api/me").json() == before
+
+
+def test_an_email_is_tidied_before_it_is_compared(member):
+    email = f"  {member.account['email'].upper()} "
+    assert member.post("/api/auth/signup", json=new_account(email=email)).status_code == 409
+    assert member.post("/api/auth/login", json={"email": email, "password": "correct horse"}).status_code == 200
+
+
+def test_errors_have_one_shape_and_say_nothing_about_the_inside(member, monkeypatch):
+    unreadable = member.post("/api/auth/login", content=b'"\xff"', headers={"Content-Type": "application/json"})
+    for status, response in (
+        (400, unreadable), (404, member.get("/%00")), (405, member.post("/api/health")),
+        (422, send(member, "POST", "/api/cart/items", {"dish_id": "\ud800"})),
+        (422, send(member, "POST", "/api/eval/token", {"city": "\ud800"})),
+    ):
+        assert response.status_code == status and response.json()["error"]["message"], response.text
+
+    def refuse(*_args):
+        raise DataError("INSERT ...", {}, ValueError("PostgreSQL text fields cannot contain NUL (0x00) bytes"))
+
+    monkeypatch.setattr(commerce, "view_cart", refuse)
+    refused = member.get("/api/cart")
+    assert refused.status_code == 422 and "INSERT" not in refused.text and "PostgreSQL" not in refused.text
