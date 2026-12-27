@@ -15,7 +15,7 @@ from backend.app.config import get_settings
 from backend.app.db import SessionLocal, engine, utcnow
 from backend.app.models import AuthToken, LoginAttempt
 
-from .conftest import mcp_status
+from .conftest import MCP_URL, in_process, mcp_status, on_server
 from .test_accounts import new_account
 
 
@@ -106,7 +106,8 @@ def test_a_flood_of_chat_messages_is_slowed_down(person, monkeypatch):
     assert "Your cart is safe" in who.http.post("/api/chat", json=body).json()["error"]["message"]
     assert person().http.post("/api/chat", json=body).status_code == 200  # nobody else is slowed down
     with SessionLocal() as db:
-        db.execute(update(AuthToken).where(AuthToken.kind == "agent").values(created_at=utcnow() - timedelta(minutes=6)))
+        earlier = utcnow() - timedelta(minutes=6)
+        db.execute(update(AuthToken).where(AuthToken.kind == "agent").values(created_at=earlier))
         db.commit()
     assert who.http.post("/api/chat", json=body).status_code == 200
 
@@ -182,8 +183,19 @@ def test_errors_have_one_shape_and_say_nothing_about_the_inside(member, monkeypa
 def test_other_websites_reach_only_mcp_and_the_evaluation_token(web):
     ask = {"Origin": "https://inspector.example", "Access-Control-Request-Method": "POST"}
     wanted = "authorization,content-type,mcp-protocol-version,mcp-session-id,last-event-id"
-    for path in ("/mcp", "/api/eval/token"):
-        allowed = web.options(path, headers=ask | {"Access-Control-Request-Headers": wanted})
+    full = ask | {"Access-Control-Request-Headers": wanted}
+
+    async def call_mcp():
+        async with in_process({"Origin": "https://inspector.example"}) as http:
+            return (await http.options(MCP_URL, headers=full),
+                    await http.post(MCP_URL, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                    await http.get("http://localhost:8000/.well-known/oauth-protected-resource/mcp"))
+
+    preflight, no_token, metadata = on_server(call_mcp())
+    assert no_token.status_code == 401 and "WWW-Authenticate" in no_token.headers["access-control-expose-headers"]
+    assert no_token.headers["www-authenticate"] and metadata.status_code == 200
+    assert no_token.headers["access-control-allow-origin"] == metadata.headers["access-control-allow-origin"] == "*"
+    for allowed in (preflight, web.options("/api/eval/token", headers=full)):
         assert allowed.status_code == 200 and allowed.headers["access-control-allow-origin"] == "*"
         assert set(wanted.split(",")) <= set(allowed.headers["access-control-allow-headers"].lower().split(", "))
         assert "access-control-allow-credentials" not in allowed.headers
@@ -192,7 +204,8 @@ def test_other_websites_reach_only_mcp_and_the_evaluation_token(web):
     for path in ("/api/auth/login", "/api/cart/items", "/api/chat"):
         refused = web.options(path, headers=ask | {"Access-Control-Request-Headers": "content-type"})
         assert refused.status_code == 405 and "access-control-allow-origin" not in refused.headers
-    guess = web.post("/api/auth/login", json={"email": "a@b.co", "password": "x"}, headers={"Origin": "https://a.example"})
+    login = {"email": "a@b.co", "password": "x"}
+    guess = web.post("/api/auth/login", json=login, headers={"Origin": "https://a.example"})
     assert guess.status_code == 401 and "access-control-allow-origin" not in guess.headers
 
 
