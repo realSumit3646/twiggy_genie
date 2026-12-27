@@ -109,6 +109,20 @@ def test_genie_stops_guessing_when_the_model_keeps_inventing(genie):
     assert "420" not in text(events) and "don't want to guess" in text(events)
 
 
+def test_a_swap_is_previewed_once(genie):
+    chat = genie()
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    events = chat(
+        "swap it",
+        calls("update_cart_item", dish_id=SAFE, quantity=0),
+        calls("add_to_cart", dish_id="D0005"),
+        says("Swapped. Reply yes."),
+    )
+    previews = [e for e in of(events, "tool_result") if e["name"] == "preview_order"]
+    assert len(previews) == 1 and previews[0]["ok"]
+    assert of(chat("yes"), "order")[0]["order"]["items"][0]["dish_id"] == "D0005"
+
+
 def test_forgotten_preview_is_added(genie):
     events = genie()("a dosa", calls("add_to_cart", dish_id=SAFE), says("Added a dosa."))
     assert of(events, "preview") and 'Reply "yes"' in text(events)

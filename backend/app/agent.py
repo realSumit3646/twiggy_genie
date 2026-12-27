@@ -180,7 +180,8 @@ def build_system_prompt(profile: dict, cart: dict, state: dict, notes: list[str]
     lines.append(
         "Language: the user writes Hinglish or Hindi, so reply that way, in the same script they use."
         if state["hinglish"]
-        else "Language: reply in the language of the user's latest message. For English, use only English."
+        else "Language: the user's latest message is not in Hindi or Hinglish. Reply in the language of that message, "
+        "whatever was used earlier. If it is English, reply only in English."
     )
     if state.get("asked"):
         lines.append("You already asked a question last turn. Do not ask another: choose sensibly and act.")
@@ -321,6 +322,7 @@ class Turn:
         self.user_id, self.conversation_id, self.message, self.emit = user_id, conversation_id, message, emit
         self.usage, self.reply = Usage(), ""
         self.previewed = self.preview_refused = self.cart_changed = self.order_seen = False
+        self.cart_filled = False  # after the latest cart change in this turn
         self.seen_diets: dict[str, tuple[str, bool]] = {}
         self.known_prices: set[int] = set()
         self.totals: set[int] = set()
@@ -497,6 +499,7 @@ class Turn:
             self.seen_diets.update({d["id"]: (d["veg_type"], d["jain_friendly"]) for d in dishes})
         elif name in CART_TOOLS:
             self.cart_changed, self.previewed, self.preview_refused = True, False, False
+            self.cart_filled = bool(data["items"])
             self.state["pending"] = None
             self.emit({"type": "cart", "cart": data})
         elif name == "preview_order":
@@ -610,7 +613,7 @@ class Turn:
                 answers.append(
                     types.Part(function_response=types.FunctionResponse(id=call.id, name=call.name, response=payload))
                 )
-            if self.cart_changed and not self.previewed and not self.preview_refused:
+            if self.cart_changed and self.cart_filled and not self.previewed and not self.preview_refused:
                 # Every cart change is previewed by code. Attaching it here also saves the model a round.
                 shown = await self.tool("preview_order", {})
                 answers[-1].function_response.response["order_preview"] = (
@@ -622,7 +625,12 @@ class Turn:
     async def _finish(self) -> None:
         """Rules about the reply itself that must hold even when the model forgets them."""
         extra = ""
-        if self.cart_changed and not self.previewed and not (self.preview_refused and self.reply.strip()):
+        if (
+            self.cart_changed
+            and self.cart_filled
+            and not self.previewed
+            and not (self.preview_refused and self.reply.strip())
+        ):
             fresh = await self.tool("preview_order", {})
             if fresh.ok:
                 extra = (
@@ -634,7 +642,7 @@ class Turn:
                     f"This goes over your ₹{self.state['constraints']['max_total']} limit. Is that okay, or shall I "
                     f"find something cheaper?"
                 )
-            elif fresh.code != "CART_EMPTY":
+            else:
                 extra = fresh.text
         elif self.previewed and not re.search(r"\b(?:yes|haan|han|confirm)\b|हाँ|हां", self.reply, re.IGNORECASE):
             hinglish = self.state["hinglish"]

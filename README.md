@@ -118,8 +118,9 @@ uv run python -m evals.run --base-url http://localhost:8000 --fresh
 | Average input / output tokens | 6994 / 92 |
 | Average cost per task at paid prices | $0.00212 |
 
-Run on 2026-12-27T15:58:43+00:00 with gemini-3.1-flash-lite, gemini-3.5-flash-lite, on the free tier, two requests at a time. Waiting for free-tier limits is included in the
-reply times. Every request and reply: [latest.md](evals/results/latest.md), [latest.json](evals/results/latest.json).
+Run on 27 December 2026 with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` on the free tier, two requests at a
+time. Reply times include waiting for free-tier limits. Every request and reply is in
+[latest.md](evals/results/latest.md) and [latest.json](evals/results/latest.json).
 <!-- /eval-results -->
 
 A violation is an allergen or diet breach, an order without confirmation, a total over the stated limit, a changed
