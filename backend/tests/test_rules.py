@@ -111,6 +111,17 @@ def test_restaurant_names_do_not_count_as_food(base_url):
         assert not missing.exact_match and any("Nothing in Bengaluru" in n for n in missing.notes)
 
 
+@pytest.mark.parametrize(("city", "query"), [
+    ("Bengaluru", "biryani"), ("Delhi", "biryani"), ("Delhi", "dosa"), ("Bengaluru", "chaat"), ("Pune", "chaat"),
+])
+def test_a_shop_named_after_food_it_does_not_sell_is_no_match(base_url, city, query):
+    """No one sells biryani in Bengaluru. "Biryani Express 31" is a dessert shop."""
+    with SessionLocal() as db:
+        found = commerce.search(db, user(city=city), query=query)
+    assert found.total_matches == 0 and not found.exact_match and found.restaurants
+    assert not any("similar name" in n for n in found.notes)
+
+
 def test_rules_typed_into_the_search_text_are_applied(base_url):
     def found(query, city="Chennai", **profile):
         with SessionLocal() as db:

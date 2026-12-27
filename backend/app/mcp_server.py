@@ -11,7 +11,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import AnyHttpUrl, Field
+from pydantic import AnyHttpUrl, BeforeValidator, Field
 from sqlalchemy.orm import Session
 
 from . import commerce, schemas
@@ -82,18 +82,25 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world
 FINAL = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
 
 DishId = Annotated[str, Field(description="Dish id such as D0001")]
+# Not every assistant follows a schema to the letter, so harmless variations are read the way they were meant.
+Rupees = Annotated[int, Field(ge=0), BeforeValidator(lambda v: v // 1 if isinstance(v, float) else v)]
+Limit = Annotated[int, Field(ge=1, le=20), BeforeValidator(lambda v: min(v, 20) if isinstance(v, int) else v)]
 Allergens = Annotated[
     list[str] | None,
     Field(description="Extra allergens to avoid for this request, on top of the profile, e.g. ['peanut']"),
+    BeforeValidator(lambda v: v.split(",") if isinstance(v, str) else v),
 ]
 
 
 @mcp.tool(annotations=READ)
 async def search_restaurants(
-    query: Annotated[str, Field(description="Dish, restaurant or cuisine words, e.g. 'chicken biryani'")] = "",
+    query: Annotated[
+        str, Field(description="Dish, restaurant or cuisine words, e.g. 'chicken biryani'"),
+        BeforeValidator(lambda v: "" if v is None else v),
+    ] = "",
     cuisine: Annotated[str | None, Field(
         description="South Indian, North Indian, Chinese, Street Food, Healthy, Seafood, Biryani or Desserts")] = None,
-    max_price: Annotated[int | None, Field(ge=0, description="Highest price per dish in rupees")] = None,
+    max_price: Annotated[Rupees | None, Field(description="Highest price per dish in rupees")] = None,
     min_rating: Annotated[float | None, Field(ge=0, le=5, description="Lowest restaurant rating")] = None,
     min_spice: Annotated[int | None, Field(ge=0, le=5, description="Use 3 for spicy, 4 for very spicy")] = None,
     max_spice: Annotated[int | None, Field(ge=0, le=5, description="Use 1 or 2 for mild")] = None,
@@ -102,7 +109,7 @@ async def search_restaurants(
     exclude_allergens: Allergens = None,
     include_closed: bool = False,
     sort_by: Literal["relevance", "price", "rating", "eta"] = "relevance",
-    limit: Annotated[int, Field(ge=1, le=20, description="Number of restaurants")] = 6,
+    limit: Annotated[Limit, Field(description="Number of restaurants")] = 6,
 ) -> schemas.SearchOut:
     """Find open restaurants and dishes in the user's city. Dishes that break the user's diet or contain their
     allergens are always left out; `notes` says how many and why. Check `exact_match` before claiming a match."""
@@ -150,8 +157,8 @@ async def view_cart() -> schemas.CartOut:
 
 @mcp.tool(annotations=WRITE)
 async def preview_order(
-    max_total: Annotated[int | None, Field(
-        ge=0, description="The user's spending limit for this order, e.g. 300 for 'under ₹300'")] = None,
+    max_total: Annotated[Rupees | None, Field(
+        description="The user's spending limit for this order, e.g. 300 for 'under ₹300'")] = None,
     exclude_allergens: Allergens = None,
 ) -> schemas.PreviewOut:
     """Check the cart and return the final order with a confirmation_id valid for 10 minutes. This does not order
@@ -186,7 +193,7 @@ async def cancel_order(
 
 @mcp.tool(annotations=READ)
 async def order_history(
-    limit: Annotated[int, Field(ge=1, le=20)] = 5,
+    limit: Limit = 5,
 ) -> schemas.OrderHistoryOut:
     """Show past orders and the user's usual order, for requests like 'my usual'."""
     return await _run(lambda db, user: commerce.order_history(db, user, limit))

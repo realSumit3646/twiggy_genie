@@ -159,6 +159,12 @@ def _match(words: list[str], d: Dish, r: Restaurant) -> tuple[int, bool]:
     return sum(_has(w, food) for w in words), all(_has(w, name) for w in words)
 
 
+def _is_food(db: Session, words: list[str]) -> bool:
+    """Whether the words name food in any city. "Biryani" must not find a dessert shop called Biryani Express."""
+    sold = set(_tokens(" ".join(db.scalars(select(Dish.name).union(select(Restaurant.cuisine))))))
+    return all(_has(w, sold) for w in words)
+
+
 @dataclass
 class _Candidate:
     dish: Dish
@@ -211,7 +217,10 @@ def search(
             continue
         pool.append(_Candidate(d, r, eta, score, by_name))
 
-    matches = [c for c in pool if c.score == len(words)] or [c for c in pool if c.by_name]
+    matches = [c for c in pool if c.score == len(words)]
+    maybe_name = not matches and not _is_food(db, words)
+    if maybe_name:
+        matches = [c for c in pool if c.by_name]
     safe = [c for c in matches if not violations(c.dish, rules)]
     exact = bool(safe)
     hidden = len(matches) - len(safe)
@@ -231,7 +240,7 @@ def search(
         safe = [c for c in close if c.score == best]
         if safe:
             notes.append("These are the closest safe dishes, not what was asked for. Say so to the user.")
-        else:
+        elif maybe_name:
             similar = {c.restaurant.name for c in pool if any(_has(w, set(_tokens(c.restaurant.name))) for w in words)}
             if similar:
                 notes.append(f"Open restaurants with a similar name: {', '.join(sorted(similar)[:4])}.")

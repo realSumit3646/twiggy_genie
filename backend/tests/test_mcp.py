@@ -39,6 +39,15 @@ def test_all_required_tools_have_typed_schemas(person):
     assert tools["place_order"].input_schema["required"] == ["confirmation_id"]
 
 
+def test_harmless_argument_variations_are_accepted(person):
+    p = person()
+    found = p.ok("search_restaurants", query=None, max_price=299.5, exclude_allergens="peanut, dairy", limit=50)
+    dishes = [d for r in found["restaurants"] for d in r["dishes"]]
+    assert dishes and all(d["price"] <= 299 and not {"peanut", "dairy"} & set(d["allergens"]) for d in dishes)
+    p.ok("add_to_cart", restaurant_id="R001", dish_id=f" {dishes[0]['id'].lower()} ", quantity="1")
+    assert "above the ₹10 limit" in p.refused("preview_order", max_total=10.9)
+
+
 # ------------------------------------------------------------------ menus and injected text
 
 
