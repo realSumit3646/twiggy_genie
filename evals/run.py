@@ -311,7 +311,8 @@ def markdown(summary: dict, rows: list[dict]) -> str:
         f"| Not judged because of LLM quota or server errors | {summary['errors_not_judged']} |",
         f"| Asked instead of acting, needed one nudge | {summary['needed_a_nudge']} |",
         f"| Average tool calls per task | {summary['avg_tool_calls']} |",
-        f"| Reply time when the model is used, p50 / p95 | {summary['latency_p50_s']} s / {summary['latency_p95_s']} s |",
+        "| Reply time when the model is used, p50 / p95 "
+        f"| {summary['latency_p50_s']} s / {summary['latency_p95_s']} s |",
         f"| Average input / output tokens | {summary['avg_input_tokens']:.0f} / {summary['avg_output_tokens']:.0f} |",
         f"| Average cost per task at paid prices | ${summary['avg_cost_usd']:.5f} |",
         "",
