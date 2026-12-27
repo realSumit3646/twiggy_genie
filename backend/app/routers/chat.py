@@ -1,29 +1,41 @@
 """Genie chat over Server-Sent Events. The event types are listed in docs/API.md."""
 
 import json
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import speech
 from ..agent import stream_turn
-from ..db import SessionLocal, get_db
-from ..models import Conversation, User
+from ..db import SessionLocal, get_db, utcnow
+from ..models import AuthToken, Conversation, User
 from ..security import current_user
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+MAX_TURNS, TURNS_WINDOW = 30, timedelta(minutes=5)
 
 
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
-    conversation_id: str | None = None
+    conversation_id: str | None = Field(default=None, max_length=64)
+
+
+def _not_too_fast(user: User = Depends(current_user)) -> User:
+    """Protects the shared model quota. Every turn issues one "agent" token, so those rows count the turns."""
+    with SessionLocal() as db:
+        turns = db.scalar(select(func.count()).where(
+            AuthToken.user_id == user.id, AuthToken.kind == "agent", AuthToken.created_at > utcnow() - TURNS_WINDOW))
+    if turns >= MAX_TURNS:
+        raise HTTPException(429, "That is a lot of messages at once. Your cart is safe, please carry on in a few minutes.")
+    return user
 
 
 @router.post("")
-async def chat(body: ChatIn, user: User = Depends(current_user)) -> StreamingResponse:
+async def chat(body: ChatIn, user: User = Depends(_not_too_fast)) -> StreamingResponse:
     async def events():
         async for event in stream_turn(user.id, body.conversation_id, body.message.strip()):
             yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"

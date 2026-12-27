@@ -10,7 +10,7 @@ from sqlalchemy import inspect, update
 
 from backend.app import group
 from backend.app.db import SessionLocal, engine, utcnow
-from backend.app.models import LoginAttempt
+from backend.app.models import AuthToken, LoginAttempt
 
 from .conftest import mcp_status
 from .test_accounts import new_account
@@ -90,3 +90,19 @@ def test_newer_tables_are_added_to_a_database_that_is_already_seeded(base_url):
     LoginAttempt.__table__.drop(engine)
     group.create_tables()
     assert "login_attempts" in inspect(engine).get_table_names()
+
+
+def test_a_flood_of_chat_messages_is_slowed_down(person, monkeypatch):
+    async def reply(self):
+        self.say("Hello.")
+
+    monkeypatch.setattr("backend.app.agent.Turn._converse", reply)
+    monkeypatch.setattr("backend.app.routers.chat.MAX_TURNS", 2)
+    who, body = person(), {"message": "Hello"}
+    assert [who.http.post("/api/chat", json=body).status_code for _ in range(3)] == [200, 200, 429]
+    assert "Your cart is safe" in who.http.post("/api/chat", json=body).json()["error"]["message"]
+    assert person().http.post("/api/chat", json=body).status_code == 200  # nobody else is slowed down
+    with SessionLocal() as db:
+        db.execute(update(AuthToken).where(AuthToken.kind == "agent").values(created_at=utcnow() - timedelta(minutes=6)))
+        db.commit()
+    assert who.http.post("/api/chat", json=body).status_code == 200
