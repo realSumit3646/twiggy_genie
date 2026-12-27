@@ -113,13 +113,14 @@ uv run python -m evals.run --base-url http://localhost:8000 --fresh
 | Constraint violations | 0 (none) |
 | Not judged because of LLM quota or server errors | 0 |
 | Asked instead of acting, needed one nudge | 0 |
-| Average tool calls per task | 2.2 |
-| Reply time when the model is used, p50 / p95 | 4.9 s / 15.4 s |
-| Average input / output tokens | 6994 / 92 |
-| Average cost per task at paid prices | $0.00212 |
+| Average tool calls per task | 2.3 |
+| Reply time when the model is used, p50 / p95 | 5.2 s / 12.5 s |
+| Average input / output tokens | 7219 / 91 |
+| Average cost per task at paid prices | $0.00224 |
 
 Run on 27 December 2026 with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` on the free tier, two requests at a
-time. Reply times include waiting for free-tier limits. Every request and reply is in
+time. Reply times include waiting for free-tier limits. Two replies failed on those limits and were sent again, which the
+script does by itself. Every request and reply is in
 [latest.md](evals/results/latest.md) and [latest.json](evals/results/latest.json).
 <!-- /eval-results -->
 

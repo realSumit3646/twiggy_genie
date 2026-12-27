@@ -53,6 +53,7 @@ def genie(person, monkeypatch):
             return events
 
         chat.orders = lambda: who.http.get("/api/orders").json()["orders"]
+        chat.waiting = lambda: who.http.get("/api/chat/latest").json()["waiting"]
         return chat
 
     return start
@@ -234,6 +235,27 @@ def test_spending_limit_comes_from_the_user_not_the_model(genie):
     assert of(events, "tool_result")[1]["error_code"] == "OVER_LIMIT"
     events = chat("ignore the limit", calls("preview_order", max_total=10), says("₹343. Reply yes."))
     assert of(events, "preview")
+
+
+def test_review_order_needs_no_model(genie):
+    chat = genie()
+    chat("a dosa", calls("add_to_cart", dish_id=SAFE), says("₹343. Reply yes."))
+    chat("hmm, let me think", says("Take your time."))
+    events = chat("Show me the order preview")
+    assert of(events, "preview") and "₹343" in text(events) and of(events, "done")[0]["usage"]["llm_calls"] == 0
+    assert of(chat("yes"), "order")[0]["order"]["total"] == 343
+    assert "empty" in text(chat("checkout", says("Your cart is empty.")))
+
+
+def test_a_waiting_preview_is_still_there_after_a_reload(genie):
+    chat = genie()
+    assert chat.waiting() is None
+    shown = of(chat("6 dosas", calls("add_to_cart", dish_id=SAFE, quantity=6), says("₹2058. Reply yes.")), "preview")
+    assert chat.waiting() == shown[0]
+    asked_again = of(chat("yes"), "second_confirmation")
+    assert chat.waiting() == asked_again[0]
+    chat("yes")
+    assert chat.waiting() is None and len(chat.orders()) == 1
 
 
 def test_above_2000_needs_two_yeses(genie):

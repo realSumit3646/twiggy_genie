@@ -9,6 +9,7 @@ from backend.app.intent import (
     parse_limit,
     stated_allergens,
     stated_diet,
+    wants_preview,
 )
 
 
@@ -147,3 +148,19 @@ def test_diet(text, diet):
 def test_hinglish():
     assert is_hinglish("mujhe kuch teekha chahiye") and is_hinglish("haan kar do")
     assert not is_hinglish("chicken biryani for two")
+
+
+@pytest.mark.parametrize("message", [
+    "Show me the order preview", "checkout", "Review my order", "ok place the order", "confirm my order please",
+    "order kar do", "I want to check out now",
+])
+def test_asking_for_the_preview(message):
+    assert wants_preview(message)
+
+
+@pytest.mark.parametrize("message", [
+    "place the order for 2 biryanis", "what's in my cart?", "where is my order", "yes", "order 2 dosas",
+    "cancel my order", "don't place the order", "review my order from yesterday",
+])
+def test_not_asking_for_the_preview(message):
+    assert not wants_preview(message)

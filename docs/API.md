@@ -79,4 +79,5 @@ Friends add dishes to the host's cart from a link. They need no account, and onl
 | `done` | `usage: {model, input_tokens, output_tokens, llm_calls, tool_calls, cost_usd, latency_ms}` |
 | `error` | `message, code` (`LLM_UNAVAILABLE` or `INTERNAL`), `detail` |
 
-`GET /api/chat/latest` returns `{conversation_id, messages: [{role: "user"|"assistant", text}]}` (id null if none).
+`GET /api/chat/latest` returns `{conversation_id, messages: [{role: "user"|"assistant", text}], waiting}` (id null if
+none). `waiting` is the `preview` or `second_confirmation` event that a "yes" would still answer, or null.

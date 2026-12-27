@@ -38,5 +38,11 @@ def latest(user: User = Depends(current_user), db: Session = Depends(get_db)) ->
         select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).limit(1)
     )
     if conv is None:
-        return {"conversation_id": None, "messages": []}
-    return {"conversation_id": conv.id, "messages": conv.state.get("messages", [])}
+        return {"conversation_id": None, "messages": [], "waiting": None}
+    pending = conv.state.get("pending")
+    answerable = pending and pending["turn"] == conv.state["turn"]  # a yes counts only straight after its preview
+    return {
+        "conversation_id": conv.id,
+        "messages": conv.state.get("messages", []),
+        "waiting": pending.get("event") if answerable else None,
+    }

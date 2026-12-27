@@ -140,6 +140,19 @@ def is_affirmative(text: str) -> bool:
     return agreed and all(w in _YES_WORDS or w in _FILLER for w in rest)
 
 
+_PREVIEW = re.compile(
+    r"\b(?:(?:show|give) me (?:the |my )?(?:order )?preview|order preview|(?:preview|review) (?:the |my |this )?order|"
+    r"check ?out|(?:place|confirm) (?:the |my |this )?order|order kar ?do)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_preview(text: str) -> bool:
+    """True when the whole message asks to go on to the order: "checkout", "review my order", "place the order"."""
+    rest, found = _PREVIEW.subn(" ", text)
+    return found > 0 and all(w in _FILLER or w in _YES_WORDS for w in _words(rest))
+
+
 _NO_WORDS = {"no", "nope", "nah", "nahi", "nahin", "mat", "stop", "wait", "cancel", "नहीं", "मत"}
 
 

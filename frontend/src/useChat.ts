@@ -82,16 +82,24 @@ export function useChat(handlers: Handlers) {
   latest.current = handlers
 
   const load = useCallback(async () => {
-    const past = await api<{ conversation_id: string | null; messages: { role: string; text: string }[] }>('/api/chat/latest')
+    const past = await api<{
+      conversation_id: string | null
+      messages: { role: string; text: string }[]
+      waiting: ChatEvent | null
+    }>('/api/chat/latest')
     if (!past.conversation_id) return
     conversation.current = past.conversation_id
-    setItems(
-      past.messages.map((m): Item =>
-        m.role === 'user'
-          ? { kind: 'user', id: nextId++, text: m.text }
-          : { kind: 'reply', id: nextId++, parts: [{ type: 'text', text: m.text }], busy: false },
-      ),
+    const shown = past.messages.map((m): Item =>
+      m.role === 'user'
+        ? { kind: 'user', id: nextId++, text: m.text }
+        : { kind: 'reply', id: nextId++, parts: [{ type: 'text', text: m.text }], busy: false },
     )
+    const newest = shown.at(-1)
+    if (past.waiting && newest?.kind === 'reply') {
+      shown[shown.length - 1] = apply(newest, past.waiting)
+      setLiveCard(newest.id)
+    }
+    setItems(shown)
   }, [])
 
   const send = useCallback(async (text: string) => {

@@ -452,7 +452,7 @@ class Turn:
             pending = self.state["pending"]
             if pending and intent.is_affirmative(self.message):
                 await self._place(pending)
-            else:
+            elif not (intent.wants_preview(self.message) and await self._show_preview()):
                 before = list(self.history)
                 try:
                     await self._converse()
@@ -549,11 +549,15 @@ class Turn:
             self.emit({"type": "cart", "cart": data})
         elif name == "preview_order":
             self.previewed, self.preview = True, data
-            self.state["pending"] = {"id": data["confirmation_id"], "total": data["total"], "turn": self.state["turn"]}
-            self.emit({"type": "preview", "preview": data})
+            self._wait_for_yes(data["confirmation_id"], data["total"], {"type": "preview", "preview": data})
         elif name in ORDER_TOOLS or name == "place_order":
             self.order_seen = True
             self.emit({"type": "order", "order": data})
+
+    def _wait_for_yes(self, confirmation_id: str, total: int, event: dict) -> None:
+        """Remember what a yes would confirm. The event is kept so that the web app can show it again after a reload."""
+        self.state["pending"] = {"id": confirmation_id, "total": total, "turn": self.state["turn"], "event": event}
+        self.emit(event)
 
     # Placing an order: no model involved.
     async def _place(self, pending: dict) -> None:
@@ -573,7 +577,6 @@ class Turn:
                 f"You can cancel until the kitchen starts cooking."
             )
         elif result.code == "SECOND_CONFIRMATION_REQUIRED" and (second := re.search(r"cnf2_[\w-]+", result.text)):
-            self.state["pending"] = {"id": second.group(0), "total": pending["total"], "turn": self.state["turn"]}
             text = (
                 f"Yeh order ₹{pending['total']} ka hai, ₹2,000 se zyada. Abhi order nahi hua hai. Pakka karna hai toh "
                 f'ek baar aur "haan" boliye.'
@@ -581,14 +584,8 @@ class Turn:
                 else f"This order comes to ₹{pending['total']}, which is above ₹2,000, so I need to check again. "
                 f'Nothing has been ordered yet. Reply "yes" again to place it.'
             )
-            self.emit(
-                {
-                    "type": "second_confirmation",
-                    "confirmation_id": second.group(0),
-                    "total": pending["total"],
-                    "message": text,
-                }
-            )
+            event = {"type": "second_confirmation", "confirmation_id": second.group(0), "total": pending["total"]}
+            self._wait_for_yes(second.group(0), pending["total"], {**event, "message": text})
             self.say(text)
         elif result.code in STALE_CODES:
             fresh = await self.tool("preview_order", {})
@@ -606,6 +603,16 @@ class Turn:
             types.Content(role="user", parts=[types.Part(text=self.message)]),
             types.Content(role="model", parts=[types.Part(text=self.reply)]),
         ]
+
+    async def _show_preview(self) -> bool:
+        """The user asked to see or place the current cart. No model is needed, unless there is a problem to explain."""
+        if not (await _call(self.mcp, "view_cart", {})).data["items"]:
+            return False
+        if not (await self.tool("preview_order", {})).ok:
+            return False
+        self.history.append(types.Content(role="user", parts=[types.Part(text=self.message)]))
+        await self._finish()
+        return True
 
     # The model loop.
     async def _converse(self) -> None:
