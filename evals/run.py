@@ -106,7 +106,7 @@ class Chat:
                 elif event["type"] == "retract":
                     turn["reply"] = turn["reply"][:draft_start]
                 elif event["type"] == "error":
-                    turn["error"] = event.get("detail") or event["message"]
+                    turn["error"] = event["message"]
                 else:
                     turn["events"].append(event)
                     draft_start = len(turn["reply"])

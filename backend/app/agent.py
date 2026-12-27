@@ -879,7 +879,6 @@ async def stream_turn(user_id: str, conversation_id: str | None, message: str) -
                     "message": "Genie is very busy right now. Your cart is safe, please try again in a minute."
                     if busy
                     else "Something went wrong on our side. Nothing was ordered, please try again.",
-                    "detail": str(cause)[:300] if busy else "",
                 }
             )
             if isinstance(e, asyncio.CancelledError):

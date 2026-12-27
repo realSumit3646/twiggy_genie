@@ -350,6 +350,13 @@ def test_one_yes_is_enough_within_the_budget(genie):
     assert of(chat("yes"), "order")
 
 
+def test_an_error_says_nothing_about_the_provider(genie):
+    failed = agent.LLMUnavailable("gemini-x: 429 quota exceeded for project 1234")
+    error = genie()("a dosa", failed, ends="error")[-1]
+    assert error["code"] == "LLM_UNAVAILABLE" and "try again" in error["message"]
+    assert set(error) == {"type", "code", "message"} and "1234" not in json.dumps(error)
+
+
 def test_old_tool_results_are_trimmed_on_turn_boundaries():
     history = []
     for n in range(6):
